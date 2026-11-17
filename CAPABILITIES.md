@@ -6,6 +6,345 @@ workflow lands.
 
 ## Current Capabilities
 
+- Worker outcomes include skipped owner queues and start-to-terminal coverage.
+  `run_coverage` keeps unresolved retained starts visible across cohort cursors,
+  without inferring a crash, active process or delivery. Start-time verification
+  rates are separate from terminal-time rates. See [1.0.120](docs/releases/1.0.120.md).
+
+- Persistent worker project memory: local-agent, NVIDIA and free-pool coding
+  workers archive bounded source/command observations and model plans under
+  worker_reports/memory, surviving restarts/upgrades. memory_search and paged
+  memory_read expose scoped historical evidence, source freshness and retention
+  counts. Recall is not new execution progress or current acceptance. See
+  [project memory](docs/project-memory.md) and [1.0.119](docs/releases/1.0.119.md).
+
+- Repeated discovery after its allowance was used receives independent readiness
+  review instead of an automatic needs_planning conversion. Review cannot renew
+  discovery; invalid decisions use the existing bounded correction attempts.
+
+- Planning-context fitting reduces its budget by at least 1 KiB per retry until
+  it fits or encounters protected task evidence, rather than stopping after
+  eight small adjustments. Nested JSON escaping remains included in the bound.
+
+- Progress checkpoints expose recorded action/repetition counts and the five most
+  repeated tools to the active worker before stopping a stalled run. These
+  bounded, redacted diagnostics are evidence for the model, not instructions.
+  Plan updates alone remain insufficient evidence of execution progress.
+
+- Worker outcome accounting rejects missing report directories or absent event
+  journals. An existing empty journal is a valid zero-run cohort; a wrong path
+  is an error rather than evidence of zero failures.
+
+- Unfinished-run handoffs fit within8,000 characters as complete JSON. The last
+  action number, bounded failure evidence and completion feedback take priority
+  over verbose previous model-plan detail. Oversized plans retain their current
+  action and next pending steps with explicit omission markers; JSON escaping
+  counts toward the budget, strings are redacted before encoding, and input data
+  is not mutated. This repairs observed mid-string diagnostic loss, not all
+  cross-run loops or the separate48,000-character active-history budget.
+
+- The Windows launcher initializes console input/output and PowerShell pipeline
+  encoding to UTF-8 without BOM before Python starts, including hidden/detached
+  launches. This keeps native grandchildren's redirected Unicode capture
+  consistent with worker UTF-8 output. Native launcher regressions retain legacy
+  negative controls; unchanged WSH frontend acceptance passes in the previously
+  failing launch modes. This is launcher initialization, not a test exemption.
+
+- Trusted owner-queue acceptance commands have a separate bounded600-second
+  default/ceiling while project_tasks.validate executes them. Ordinary model
+  commands remain capped at180seconds. Explicit shorter check deadlines remain
+  effective; larger requests cannot exceed the owner ceiling. Task-local scope
+  resets on failure/cancellation and does not change concurrent ordinary tools.
+  Command/acceptance results retain the effective timeout_seconds. Assertions,
+  ownership, permissions and required success checks remain enforced.
+
+- Duplicate discovery guards retain a request only when its successful paired
+  source result remains in worker context. A denied repeat alone cannot prevent
+  reacquiring an evicted read/list/search result. Native and JSON-fallback tool
+  exchanges use this rule; command/write duplicate guards and run-wide repeated
+  observation budgets remain enforced. This repairs one source starvation case,
+  not general model planning or context-capacity limits.
+
+- Ready free-worker owner tasks can declare `protected_files` as relative paths
+  and exact SHA-256 baselines. On Windows these files receive handles denying
+  writes and deletion, including clean tracked files. Hashes are checked while
+  locked, before preflight or model planning; a mismatch yields incomplete with
+  zero model actions. Cleanup releases the handles. Other platforms fail closed
+  for this explicit contract. This prevents ordinary child-process overwrites;
+  it does not recover already-changed data or provide an administrative sandbox.
+
+- Literal standalone Git commits accept quoted multiline messages through the
+  ownership guard. Windows default execution uses the existing encoded
+  PowerShell mode to preserve the complete message; shell expansion forms stay
+  blocked. Unsupported compound staging/commit requests receive explicit retry
+  guidance before launch. Results that inspect the harness's per-call index
+  lock identify it as temporary, not evidence of a stale external lock.
+
+- Worker commands reject the literal `GIT_INDEX_FILE` variable in shell and
+  Python tools before execution. An observed empty alternate-index commit
+  recorded hundreds of unrelated deletions; use the normal repository index.
+  This is a mechanical known-bypass check, not a sandbox against constructed
+  variable names or arbitrary Git database writes.
+
+- Free-worker Git ownership: pre-existing untracked files are pinned as owner
+  evidence for both worker and completion reviewer. During model command/Python
+  tools, a temporary Git index lock blocks indirect cooperating Git staging.
+  Single explicit `git add <owned-file>...` and `git commit -m <message>` calls
+  can proceed; broad adds and protected owner paths cannot. Explicit owner queue
+  publication paths are exempt. The lock lasts only for the tool call, preserves
+  a pre-existing external lock, and releases on cancellation. This is not a
+  sandbox against alternate indexes, direct Git database writes, nested repo
+  indexes or detached child processes; no clean-tree demand grants ownership.
+
+- Worker observation memory fails closed at its 4,096-entry capacity: uncached
+  results cannot indefinitely renew discovery. Actual repository changes still
+  reset the stall streak. New read-only findings after saturation are conservatively
+  treated as unproven progress; see the 1.0.97 regression in the improvement ledger.
+
+- Worker progress evidence normalizes relative/absolute file paths against the
+  worker root before counting new observations. Dot components and host case
+  rules apply; distinct files and changed contents remain new evidence. See
+  [measured improvements](docs/overlord-improvements.md).
+
+- Current NVIDIA Super compatibility: nemotron / nemotron-super and saved
+  nvidia/nemotron-3-super-120b-a12b selections resolve to the current
+  nvidia/nemotron-3.5-super-vl-120b-a12b endpoint after observed legacy HTTP404s.
+  It is ranked as a reasoning model and uses documented low reasoning effort
+  within the existing output budget. Cross-provider IDs for this same model
+  count as the same reviewer family. This keeps the existing provider, opt-ins,
+  free-mode limits and saved settings; it does not claim a coding benchmark win.
+
+
+- Owner acceptance preflight: ready queue tasks run their actual checks before
+  the first model plan. The observed baseline is pinned with the owner contract;
+  stale inferred continuation plans are omitted for these tasks, while project
+  AGENTS.md instructions stay pinned. Reports retain acceptance_baseline for
+  before/after verification; worker_outcomes counts preflight runs and initially
+  failing contracts. Failed baseline checks guide repair and do not waive final
+  acceptance, commit or publication requirements.
+
+
+- Executable ready owner contracts: queue readiness controls admission; model
+  planning cannot downgrade an assigned task merely because work remains.
+  `check_acceptance` runs the exact owner checks on demand and returns failures.
+  Compact task contracts stay pinned while optional orientation may be trimmed;
+  acceptance implementation code stays outside model context. Completion and
+  publication still independently rerun checks. Reports label verified,
+  model-reviewed and unfinished outcomes. `python -m modules.worker_outcomes`
+  produces deduplicated rates and unique accepted task IDs. See
+  [measured improvements](docs/overlord-improvements.md).
+
+
+- Worker command safety rejects known process-termination verbs (`tskill`,
+  `taskkill`, `Stop-Process`/`spps`, `pkill`, `killall`) and direct `os.kill` /
+  `signal.kill` family calls before command approval or execution. Read-only
+  process inspection remains available. Workers must report environment locks
+  rather than kill the service or unrelated Python processes. These static
+  command checks do not sandbox arbitrary scripts, aliases or indirect code.
+  Planning-request fitting failures now yield incomplete with a saved handoff
+  instead of a crashed report; protected task evidence is not discarded.
+
+
+- Free-worker early-stop review: a proposed `needs_planning`, `blocked` or
+  `already_complete` plan receives one bounded model reassessment before yielding.
+  The reviewer distinguishes missing owner decisions from authorized technical
+  investigation that simply has not run yet. It uses the same admitted free pool
+  and existing review routing preferences; another model family is preferred when
+  available. Each assessment has three schema attempts, at most six total. No
+  project actions run during review. Confirmed stops, exhausted discovery budgets,
+  permissions and hard acceptance checks remain enforced. Reports retain the
+  proposed/final assessments in `readiness_review`. This is model judgment, not
+  independently verified task relevance or approval.
+
+- Windows worker script launches: bare `.ps1` command heads in ordinary CMD
+  commands, chains, pipelines and groups are executed through explicit
+  `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`.
+  Arguments, CMD operators and redirections are retained; results expose the
+  original and executed command when rewritten. Script mentions in arguments
+  and explicit interpreter/editor commands are left alone. Ambiguous nested CMD,
+  IF/FOR/START launches containing scripts require the existing explicit
+  PowerShell tool mode rather than invoking file association. This does not
+  rewrite arbitrary Python subprocess code or change Windows associations.
+
+- Free-worker deliverable readiness: planning must assess `ready`, `discovery`,
+  `needs_planning`, `blocked` or `already_complete`. Ready work supplies its
+  authorized requirement, useful unfinished outcome, acceptance check and current
+  evidence. Discovery permits six file read/search/list or plan actions, with
+  commands and writes blocked, followed by one reassessment. It cannot renew its
+  allowance. Other unready states yield an incomplete report and saved handoff
+  before implementation. Ordinary plan updates cannot bypass this assessment.
+  Reports retain `work_readiness`. This enforces the model's structured decision;
+  it does not independently prove requirement relevance or test quality. Existing
+  owner acceptance queues and free-only model admission still apply.
+
+- Free-worker loop recovery: a run-wide observation memory survives context
+  trimming. Three consecutive 12-step discovery checkpoints with at least half
+  the observations repeated or failed, without observed Git changes, yield a
+  stalled, unfinished report. One rotating query or fresh error cannot renew
+  repeat-heavy inspection. Mostly new successful evidence and observed Git
+  changes reset it. Files remain in place. The next run receives the bounded plan/evidence
+  handoff, with current instructions taking precedence. Git worktree paths,
+  branch/detached state and HEAD are preloaded from actual metadata. This is a
+  bounded observation guard, not a total step cap or a guarantee against all
+  loops: novel output, unobserved changes and finite evidence limits matter.
+  Manual stops and incomplete runs also retain their plan, recent evidence and
+  progress diagnostics. Checkpoint metrics are logged; stalled responses include
+  the next recorded action and repeated tools instead of a generic stop alone.
+
+- Free-worker difficulty routing: the existing plan records a model-assessed
+  routine/standard/complex level and reason. Planning, unknown/standard/complex
+  work and completion review prefer known reasoning profiles in the already
+  admitted free pool; routine execution prefers lightweight profiles. Extended
+  discovery or three consecutive failed actions escalates the current run.
+  Review prefers a different model family within the same capability tier.
+  Unknown models remain eligible; selected-model order breaks ties. Quotas,
+  provider opt-ins, live free-price admission, cooldowns and capacity fallbacks
+  still apply. This never switches to Claude/Codex or adds a paid provider.
+  Preferences are conservative profiles, not benchmark guarantees. The recorded
+  difficulty/phase/escalation and selected model are visible in worker logs.
+
+- Discoverable project work: WSP-PROC-0012 supplies root `PROJECT-WORK.md`
+  and `AGENT-TASKS.md` templates. Run `wsp/tools/Initialize-ProjectWork.ps1`
+  with `-ProjectRoot` (and optionally `-WhatIf`) to create missing entry points
+  without replacing existing files. Populate actual requirements, bounded tasks,
+  prerequisites, acceptance commands and completion evidence; templates alone
+  do not establish ready work. Free workers preload both root documents and
+  retain them through context trimming. Existing project acceptance queues and
+  owner permissions still control execution and publication.
+
+- Owner-defined project task queues live in `run/project-tasks.json` and survive package updates. For configured free-worker projects, a ready task supplies its requirement, bounded deliverable and ordered acceptance commands. The harness runs those commands before recognized ordinary `git push` commands and before accepting completion. Optional publication requirements verify committed paths and the live remote SHA. Failed checks override a positive model review and remain recorded in the terminal report. Completed tasks are marked atomically, and a configured project with no ready task skips model work. The initial configured pilot is WSH. See [project task queues](docs/project-tasks.md).
+
+- Windows free-worker owner-file deletion protection: before model actions, the bridge holds non-inheritable read handles without delete sharing for existing nonignored untracked and modified/staged tracked files, including initialized nested repositories. Loose-script projects use bounded path enumeration. Child-process delete, rename and atomic replacement fail until worker cleanup releases the handles; in-place authorized edits and deletion of new scratch files still work. Failed or incomplete protection admission stops the worker before tools run. No contents are read or backed up by this guard. Clean committed files, ignored/generated or off-limits paths, links and non-Windows hosts are outside this guard; arbitrary overwrite prevention and a full process sandbox remain separate work. See [owner-file protection](docs/owner-file-protection.md).
+
+- Groq free-worker provider: Settings > API keys includes a masked Groq key, key test and explicit enable checkbox. Use a Groq Free-plan account; paid accounts may incur charges. GPT-OSS 120B/20B use Groq's compatible API and existing local worker tools, with provider-wide request/token cooldowns and conservative configurable caps. Temporarily exhausted workers wait cancellably for capacity, reloading provider settings after waits. A request yields with a stalled report after three unavailable pool attempts or 600 seconds without a usable response (including in-flight calls), preserving checkout edits and a task/plan/evidence handoff so other schedules can run. A later run must reconcile this unfinished work; exact in-memory dialogue is not resumed. Foreground chat still fails promptly when unavailable. Missing keys, denied access, invalid requests and unusable replies remain incomplete outcomes. Waiting does not survive bridge restart yet. Cloudflare and Mistral are planned in ROADMAP.md.
+
+- Code presentation: the desktop console highlights language-tagged fenced code using Pygments, with monospace block styling and literal source preservation. Unknown languages and large blocks fall back to plain code. Telegram uses escaped native pre/code language tags; supported clients supply syntax colors. Long code messages remain independently balanced, while log/output blocks remain expandable.
+
+- Console-first operation: Telegram is optional. With no credentials the bridge starts locally; `OVERLORD_TELEGRAM_ENABLED=0` disables saved Telegram credentials, while `1` requires both bot token and numeric owner ID. Settings > Integrations configures this (restart required). The console provides multiline chat (Enter sends, Shift+Enter adds a line), working status, Stop task, model/effort selectors, collapsible engine details and logs, and local approval/question tabs. Local answers use a durable response queue and the same permission gate; no question or command is sent to a model merely because an approval was answered. Telegram can mirror the same conversation and prompts when enabled; connection startup failure falls back to the local console.
+
+- Telegram command arguments: selecting /brain, /status, /tokens, /permissions or /work offers fixed argument buttons; /model and /effort offer the current engine's full catalog with seven choices per page. Buttons enqueue the exact typed command through the normal handlers, expire after ten minutes and become invalid when replaced or consumed. They do not take over pending AI questions. Telegram sends a slash command immediately when selected; these in-chat buttons provide the next argument selection, rather than editing an unsent draft. Free-text arguments can still be typed normally.
+
+- Free model pool: OpenRouter discovery includes up to sixteen live zero-priced chat models, with vendor diversity first and sibling models afterward. Gemini 3.5 Flash-Lite, 3.1 Flash-Lite, 2.5 Flash and 2.5 Flash-Lite are supported by free chat and the shared worker completion pool through Google's compatible endpoint. Configure a Google AI Studio key and explicitly enable Gemini in Settings > API keys; use a project without billing for free-tier usage. Paid projects can incur charges, and Overlord cannot inspect their billing tier. Provider-wide pacing and cooldowns remain active. Grok, ChatGPT and Claude free web plans do not grant free API usage; OpenAI GPT-OSS is available through NVIDIA. See [1.0.60](docs/releases/1.0.60.md).
+
+- Local worker control: `python -m modules.local_control status|stop --run-dir <bridge-run-directory>` (or installed `overlord-control`) reads live task state or uses the same cancellation path as Telegram `/stop`, without a model call or credentials. The `control_overlord` MCP tool exposes the same interface. Stop succeeds only when active turn and worker cleanup are confirmed idle; timeout or `cleanup_pending` is not confirmation. The bridge stays running. Requests carry an instance ID, unique request ID and deadline so stale/expired requests cannot stop a later bridge. In owner-authorized monitoring/fix sessions, use this to stop and verify locally instead of requesting a manual Telegram round trip. See [local control](docs/local-control.md).
+
+- Context monitoring: `/context` shows the latest fresh session/model-matched
+  observation and the warning/automatic-compaction settings. Configure
+  `OVERLORD_CONTEXT_WARN_PERCENT` (75), `OVERLORD_CONTEXT_COMPACT_PERCENT` (85)
+  and `OVERLORD_CONTEXT_AUTO_COMPACT` (off unless enabled). Warnings and attempts
+  are deduplicated; automatic compaction runs between turns after a checkpoint,
+  defers for approvals/questions, and leaves session IDs and grants intact.
+  Claude uses opted-in native snapshots; Codex uses last-request usage rather
+  than cumulative billing; free mode monitors its explicitly labelled local
+  history budget and compacts with a tool-free summary plus transcript backup.
+  See [context monitoring](docs/context-monitoring.md) for limits and validation.
+
+- Shared engine context: Claude, Codex and free mode receive the canonical
+  `AGENTS.md` selected by `OVERLORD_INSTRUCTIONS_FILE` (or the bridge copy).
+  Durable preferences, project notes and latest worker reports live locally in
+  `%LOCALAPPDATA%/Overlord/state/shared-memory.json` on Windows (outside the
+  replaceable install) or `run/shared-memory.json` elsewhere, and are supplied fresh on each owner
+  turn. Free chat has a `shared_memory` tool; native engines use the same store
+  through `modules/shared_memory.py`. Explicit owner requests save, update or
+  forget notes. `/new` clears conversation, not durable memory. Worker claims
+  remain labelled and bounded. See [shared context](docs/shared-context.md).
+
+- Free-mode Telegram chat defaults to brief, context-relevant answers. Successful
+  model fallback is recorded in local logging without appending provider errors
+  to the conversation; failures that prevent an answer remain visible. Free chat
+  records token usage for /tokens without an automatic per-reply footer. New worker
+  reports enter persisted chat context, labelled as worker-reported claims rather
+  than independently verified results. Reply guidance accompanies the latest
+  prompt so older verbose conversation does not set the default response style.
+  Text replies longer than 80 words receive one tool-free model editing pass
+  to remove repetition and unsolicited offers while preserving requested detail.
+  Editing has a 30-second deadline, uses the same free-model admission/budgets,
+  and records both calls' token usage. If editing is unavailable, the original
+  answer is delivered. Short replies and tool results bypass editing.
+
+- Worker progress: free/local-model tool loops show the task, concrete upcoming
+  file or command actions, model-authored progress notes, and actual tool results
+  in Telegram and the console log. Routine file activity is batched at roughly
+  eight-second intervals; writes and commands announce their next action
+  immediately. Updates are bounded and command-display secret redaction applies.
+
+- Free project workers continue until the model completes the task or the run is
+  cancelled, with no default agent-step cap. `OVERLORD_FREE_WORK_STEPS=0` disables
+  the cap; a positive value sets an optional limit. Explicit cap exhaustion is
+  reported as incomplete rather than successful completion. Provider usage limits,
+  request failures, tool approval rules and duplicate-call protections still apply.
+
+- Clearer output and collapsible logs: the Windows console shows a short latest
+  activity summary and a collapsed detailed-log pane that keeps collecting while
+  hidden. Telegram renders explicitly labelled `log`/`output` fenced blocks as
+  expandable quotes. Findings and instructions stay visible; token counters and
+  fallback diagnostics have short summaries with expandable details. Brain turns
+  are delivered together on completion; partial text is preserved on interruption.
+
+- Permission levels: Settings → Permissions provides a persisted `ask`, `safe`
+  (default), or `full` bridge level, stored in `OVERLORD_PERMISSION_LEVEL`.
+  `ask` prompts for actions; `safe` auto-approves the routine command allowlist;
+  configured `full` auto-approves bridge actions until changed. Off-limits and
+  native engine restrictions still apply. `/permissions level ask|safe` changes
+  the running level and clears grants; `/permissions full 10` gives a temporary
+  full-access window. Explicit levels override the legacy auto-approve setting.
+
+- Routine command approval policy: enabled by default in the shared permission
+  gate for Claude, Codex and free-worker approval requests. It accepts a bounded
+  set of Git inspection commands and local Make/pytest/npm/CMake/CTest build and
+  test commands inside the supplied workspace. Build recipes are trusted project
+  code. Unknown invocations, publishing/install/destructive operations, shell
+  chaining, expansions, redirection and paths outside the workspace still prompt.
+  Decisions are audited and off-limits checks run first. `/permissions safe off`
+  disables the policy for the running bridge; `safe on` restores it. Timed access
+  and exact-action grants remain separate controls.
+
+- Runtime host context: all bridge brains and project workers receive the actual
+  host platform. Windows owner instructions use PowerShell and Windows paths;
+  local/free worker shell commands account for their cmd.exe execution surface.
+  Linux documentation examples or old conversation cannot establish the host OS.
+
+- Timed full access: `/permissions full [minutes]` grants bridge approval access
+  for a bounded window (default 10 minutes, range 1–1440), including free-worker
+  writes and commands. Pending requests are released; every subsequent request
+  checks a monotonic deadline. Off-limits rules and native sandbox limits remain.
+  `/permissions` shows remaining time; `/permissions revoke all`, `/new`, or a
+  process restart clears the grant. Expiry does not cancel commands already started.
+
+- Free-brain natural project requests: Telegram chat offers an LLM tool to
+  dispatch the existing free-model worker in a configured local project. Friendly
+  project descriptions are resolved against the listed folder names; ambiguous
+  requests ask for clarification. Reviews request file/line findings without edits.
+  `/work` remains available for explicit dispatch and worker status/stop.
+
+- Windows GUI settings: the tray and console **Settings…** button opens tabs for
+  API keys, individual projects / project parent folders, and bridge / Claude-edit /
+  free-worker approval settings. Save reloads these into the running bridge.
+  Projects are stored as JSON arrays in `OVERLORD_PROJECT_FOLDERS` and
+  `OVERLORD_PROJECTS_ROOTS`. Existing Projects/Documents folders appear as editable
+  defaults until a root list is saved; removing them (including saving an empty
+  list) excludes them from discovery. The current workspace remains available.
+  The live console highlights native Codex command
+  events, Claude SDK Bash hooks, shared Claude Telegram-turn transcripts, and
+  free/local/NVIDIA worker shell execution,
+  with command, working folder, completion status and available exit codes.
+
+- Persistent scheduled tasks: `/schedule` (or the console Schedules button)
+  lists tasks; `in 30m <task>`, `at <ISO-time-with-offset> <task>` and
+  `every 24h <task>` create one-time or recurring prompts. `pause`, `resume`,
+  `run` and `remove` accept a listed ID. `edit <id> <task>` changes future task text
+  without resetting its ID, state, interval, due time or last dispatch; running
+  work keeps its original task. State lives in
+  `run/scheduled-tasks.json`; bridge restarts and `/new` preserve it. Due tasks
+  wait for an idle foreground turn, then use the active brain and ordinary
+  permissions. Overlord must be running. Missed intervals coalesce into one
+  dispatch. Recurrence uses elapsed seconds, not wall-clock calendar rules.
+  Dispatch is persisted before starting, preventing automatic duplicate replay
+  after a crash; use `run <id>` to retry a dispatched task without a result.
+  Windows package lifecycle preserves schedule definitions across upgrades and
+  removal/reinstall while excluding transient service-control state. Due prompts
+  wait for background project workers as well as foreground turns.
+
 - `voice_gateway`: place and manage phone calls, send DTMF, listen to real
   people with local Whisper STT, and speak responses through Azure TTS or
   ElevenLabs. Live as MCP tools (`hfp_status`, `lookup_contact`, `place_call`)
@@ -169,6 +508,18 @@ workflow lands.
   Like local-agent, these are one-shot workers, not resumable sessions;
   `model` and `files` hints work the same way.
 - **NVIDIA model selection — which model for which worker task.** If unsure,
+  **2026-11-10 repair:** the configured legacy Super chat route returned HTTP404
+  in this installation even while its old catalog entry remained listed. The
+  nemotron aliases now use nvidia/nemotron-3.5-super-vl-120b-a12b, listed in the
+  public NVIDIA model catalog and official API reference. Live qualification is
+  recorded in docs/overlord-improvements.md; catalog listing alone is not proof
+  that a particular account can use it.
+  **2026-10-11 update:** the default and `gpt-oss` alias now use
+  `openai/gpt-oss-20b`; the 120B endpoint has retired. The free pool uses
+  GPT-OSS 20B, Nemotron 3 Super and Nemotron 3.5 Lightning; all three passed
+  live chat and tool-call checks with the installed key. The July rankings
+  below are historical; Mistral Small 4 and Llama 3.3 also returned HTTP 410.
+  For the original July qualification,
   omit `model` entirely: the default is `gpt-oss`
   (`openai/gpt-oss-120b`). In the 2026-07-16 same-prompt smoke matrix it was the
   fastest practical coding answer (7.2s) and the only quick NVIDIA model whose
@@ -340,3 +691,140 @@ workflow lands.
   the Overlord toolkit.
 - If a capability matters to Ben, mention it here before assuming either
   assistant will remember it on its own.
+
+### Manual free OpenRouter workers
+
+Dispatch with `brain: "openrouter"` and an exact tool-capable `model` ID ending in `:free`. Enable `OVERLORD_WORKER_OPENROUTER_ENABLED=1` and configure `OVERLORD_WORKER_OPENROUTER_API_KEY` in the bridge environment. This explicitly permits sending worker task and project context to OpenRouter providers. The bridge validates current catalog input/output prices before reading hinted files, and sends a zero-price provider ceiling with fallback disabled on every turn. Missing consent, keys, pricing, or tool support fails closed. Resume is rejected. The existing worker file/command restrictions apply. This manual pilot is not automatically routed or live-qualified; no provider calls were made during offline testing.
+
+Provider contract: [OpenRouter provider routing](https://openrouter.ai/docs/guides/routing/provider-selection).
+
+### Automatic per-prompt model selection
+
+Configure a local OpenAI-compatible classifier (for example an existing Ollama server) with `OVERLORD_ROUTER_MODEL` and `OVERLORD_ROUTER_API_BASE`, then set `OVERLORD_ROUTER_ENABLED=1`. The endpoint must be loopback HTTP. `OVERLORD_ROUTER_PROFILES` is JSON keyed by `claude` and `codex`; each entry has `model`, a capability/cost `description`, and `qualified: true` only after that exact model has been validated with the provider. Unqualified entries cannot be selected. No classifier model is downloaded or started automatically.
+
+```json
+{"claude":[{"model":"sonnet","description":"Lower-cost routine implementation and explanation","qualified":false},{"model":"opus","description":"Difficult design and high-stakes judgment","qualified":false}]}
+```
+
+The classifier interprets each prompt with up to eight recent dialogue entries (6,000 characters), chooses from the active provider's qualified list, and returns a validated model ID and reason. It has no tools, does not enter the persistent native conversation, and has a 12-second deadline. Invalid selections, outages, oversized prompts, or refused native model changes retain the current model; the user prompt is sent once. Native session IDs and permission grants are retained. Codex additionally intersects configured profiles with its visible native `model/list` catalog, using a five-second deadline and at most ten pages. Catalog failure retains the current model. A bundled/cached catalog does not prove account entitlement. Claude catalog discovery, gas-aware cross-provider routing, and a live routing evaluation set remain open.
+
+`/model` shows routing state and the last decision. `/model <name>` sets a manual override for this bridge process; `/model auto` restores automatic selection after configuration. Routing decisions do not overwrite the saved manual model. A live shared Claude terminal retains its own model because its transport does not expose per-turn model selection. No paid classifier calls or live qualification were performed for this increment.
+
+Multi-question requests show progress and require review before submitting the complete set. Use the review buttons to edit a selected answer or cancel all answers. Single-question requests retain direct submission. Cancellation or timeout during a set returns no partial answers. Invalid, duplicate, or oversized sets are rejected instead of silently dropping questions; requests support at most four questions. Pending native requests are not restored after a bridge restart.
+
+Permission decisions are recorded locally in `run/permissions.jsonl`, with one retained `.previous` file and a 256 KiB cap per file. Records contain UTC time, owner ID, decision source and a SHA-256 action identity; they omit command arguments, paths and conversation text. `/permissions` reports audit health. A failed audit write denies approvals (including configured auto-approval and reused grants); revocation and denial still take effect if storage is unavailable. The audit remains local and is not a complete audit of shared-terminal or worker side effects.
+
+### Free worker command and file tools
+
+Project workers expose `run_command` with an optional `shell: "powershell"` on Windows (default remains cmd.exe), plus `run_python` with a multiline `code` string using the bridge interpreter. Both execution tools use worker command restrictions and free-mode command approval. `read_file` accepts 1-based `start_line` and `line_count` for targeted source inspection without shell pipelines; omitted ranges retain the bounded tail behavior.
+
+
+Free workers prefer a project `.venv` with both its interpreter and `pyvenv.cfg` for Python execution and command PATH (bridge interpreter bootstrap fallback). Incomplete environments are skipped without modification; selection is recalculated per call so a repaired environment takes over. Startup context names the selected interpreter. `search_file` searches a named allowed text file for a case-insensitive literal `query`, returning bounded matches with line numbers. Unknown tool errors include supported tool names. Empty responses receive two continuation attempts, then produce an incomplete result; final outcomes are logged with bounded, redacted text.
+
+
+Worker `list_files` accepts `path` (project-relative directory) and `pattern` (filename glob, e.g. `*.py`). Generated/dependency/secret/linked directories are pruned during traversal. Worker command timeouts clean up the owned Windows process tree or POSIX process group before a bounded output drain; timeout cleanup is logged and buffered output is retained when pipes close.
+
+
+Background workers now share Telegram typing ownership with foreground turns. Typing refreshes every four seconds and wakes after outbound messages; the final operation releases it on completion, cancellation or failure. Free project workers receive one completion checkpoint after a plain-text ending and must continue with tools or provide an explicit JSON final result. An ignored checkpoint or explicit blocked result reports incomplete; explicit free-worker completion is now reviewed against recorded tool evidence before success is reported.
+
+
+Worker `edit_file` accepts `path`, non-empty `old_text` and `new_text` (empty is allowed for deletion). It requires one exact match in an existing UTF-8 file and preserves CRLF style. Missing/ambiguous/no-op edits fail without writing. It uses write approval, previews the replacement and rechecks the match after approval. Use it for small changes to large files; reserve `write_file` for new files or deliberate complete rewrites. Free tool-enabled responses marked `finish_reason=length` are discarded before tool execution and the pool tries another model.
+
+
+Worker function names normalize the known `functions.` prefix and `<|channel|>commentary` / `<|channel|>analysis` suffixes before approvals, restrictions, duplicate detection, execution and model history. Unknown names remain errors. Tool reuse is allowed; repeated identical requests are limited. The incomplete GUI chat attempt is preserved locally on `codex/gui-worker-attempt-20261021` (commit `adbb751`) for review/continuation; it is not merged into main.
+
+
+Free project workers use a separate per-request response budget: `OVERLORD_FREE_WORK_MAX_TOKENS` defaults to 8192 and is clamped to 64–32768; model-specific caps still apply. Chat keeps `OVERLORD_FREE_MAX_TOKENS` (2048 by default), with no shared-pool mutation. `search_file` now accepts a file, directory or omitted root path and an optional filename `pattern`. It reports matching paths/line numbers, scanned/skipped files and truncation; directory scans reuse discovery exclusions and cap candidate count, file bytes, aggregate searchable bytes and returned matches. Narrow path/pattern if scope is incomplete.
+
+
+Completion checkpoints reset after a successful worker tool action; they limit consecutive unconfirmed endings rather than the total number of planning messages across productive tool work. Failed tools do not reset them. Empty-response recovery likewise counts consecutive empty responses. The owner live-verified Telegram typing visibility on 1.0.36. Latest partial GUI progress is saved locally as `4bbdaf0` on `codex/gui-worker-attempt-20261021`; continuation still needs to finish console methods and validation.
+
+
+If present and allowed by worker file restrictions, project `HANDOFF.md` is preloaded alongside explicit file hints, with the existing 4,000-character/file and eight-file bounds. Prior notes are labelled as possibly stale context; current task and source must be reconciled and side effects must not be replayed automatically. The saved GUI branch includes a targeted continuation handoff rather than requiring a fresh repository survey.
+
+
+Free coding workers submit explicit final claims to a separate LLM completion review using the original task, proposed report and bounded, redacted evidence ledgers (20 action entries plus 20 command entries, 5,000 characters each; up to 16,000 action characters and 24,000 command characters supplied). The reviewer checks requested functionality, successful validation, local commit and requested publication evidence; it does not run tools or interpret intent with keyword rules. Rejections return missing work to the active worker. Repeated rejected finals without successful tool progress, invalid decisions or unavailable review report incomplete. Blocked and answer-only results skip review. This is a model evidence check, not independent execution or proof of correctness. Missing search queries now return the required argument shape and explain that pattern filters filenames.
+
+
+Free project workers receive a progress checkpoint after 12 steps without a successful write_file/edit_file action. The prompt asks the model to reconcile the original task, implement known changes, investigate specific blockers or synthesize read-only findings; it does not force edits or classify natural-language intent with patterns. Commands retain their own evidence ledger so later reads cannot evict validation/commit results. Step numbers let the completion reviewer compare validation against final edits. Failed commands include the actual shell, selected project interpreter and recovery guidance; Python is already first on PATH.
+
+Before each free worker request, history is capped at 48,000 serialized characters by keeping the original task/instructions, bounded recorded action context and complete recent assistant/tool exchanges. A parallel tool batch is retained or removed as a unit. This is mechanical trimming, not a generated semantic summary or a provider-specific token guarantee. Earlier source contents may need targeted rereading. A task/instruction pair too large for the budget fails explicitly. Free pool exhaustion reports incomplete with available diagnostics rather than crashing or claiming completion. Worker instructions require explicit staging paths and preservation of pre-existing edits/untracked files.
+
+Canonical wheel checks clear only the generated build/lib staging directory after verifying its resolved workspace path. This prevents stale modules from another branch being included in local verification wheels; source files and output artifacts are preserved.
+
+
+Free workers now retain initial bounded file hints, including HANDOFF.md, through context trimming. Read/list/search duplicate counters refresh when context is trimmed, allowing evicted source results to be reacquired; identical commands and writes remain protected. Actual successful file changes refresh duplicate counters so validation can be repeated after repairs. Identical write_file content returns changed=false without rewriting the file and does not refresh the guard.
+
+Worker update_plan accepts 1-24 steps with step text (up to 200 characters), status pending/in_progress/completed and optional explanation (up to 4,000 characters). It records model-maintained task state in memory for the current run, with no file writes or approval prompt. The latest plan is carried into trimmed context as an assessment, not verified completion. Initial context and latest plan remain under the same serialized input bound.
+
+
+Free project work now starts with a bounded planning phase exposing only update_plan. Up to three replies are validated before any project action; malformed or unrelated tool calls are never executed during planning. Valid formal or JSON plans seed the existing per-run memory. Planning failure or pool exhaustion reports incomplete. Answer-only work bypasses this phase; configured action-step limits still apply to subsequent project actions.
+
+read_file defaults to a 6,000-character page from the beginning, rather than a 24,000-character tail. Explicit max_chars may still request up to 24,000 characters. Responses include total_lines, next_line and next_column; continue with start_line/start_column to avoid overlap or lost text, including long single lines. Failed command tools distinguish the required code (run_python) and command (run_command) parameters.
+
+Free-model HTTP attempts log model ID, tool availability, input character count, HTTP outcome and elapsed time. Request bodies, keys and provider endpoints are not included in this timing telemetry.
+
+
+Model-facing worker tool calls reject unknown top-level parameter names and incorrect declared parameter types before approval or execution. Errors return accepted parameter names/types and required fields, without echoing argument values. All advertised tool parameter objects disallow extra properties; the existing cmd alias remains accepted by the run_command runtime. Tool implementations retain their existing path, range and value checks. Malformed formal argument JSON or non-object JSON gets a recoverable argument error instead of crashing the worker. Startup-plan replies use the same boundary. Rejected parameter names/types are logged without their values.
+
+
+Confirmed file mutations retain their own bounded 20-entry metadata ledger across worker context trimming, independent of read/search history. Progress checkpoints and final review use it to reconcile actual edits with potentially stale plans. Release builds validate their requested version against pyproject.toml and modules/version.py FALLBACK_VERSION before staging/signing; use python tools/check_release_version.py <version-or-tag> locally.
+
+- Worker formal call wrappers are validated as a whole before execution/history: malformed batches return explicit retry guidance, and valid siblings in an invalid batch do not execute. No tool is guessed from arguments.
+
+- After 12 steps without a confirmed file edit, free workers enter a bounded plan-only progress phase. A nonempty model-authored explanation records findings and the next action; the refreshed plan survives context trimming. Three invalid replies or an unavailable pool leave the task incomplete and preserve existing files. Read-only tasks need no artificial writes.
+
+- Completion challenges survive reads, searches, listings, plan updates and unchanged writes. Confirmed edits or successful commands reset them; valid final reports still receive review, including read-only work. Unresolved feedback is pinned across context trimming and progress planning.
+
+- Plan repair retries retain the latest structured correction after trimming, alongside a valid argument example. Nested validation names constraints without submitted values; bounded rejection diagnostics and the final exhausted-retry report identify the specific failure.
+
+- Free chat dispatch preserves the exact current owner request alongside subordinate
+  dispatcher notes, so milestone continuation cannot silently become a read-only
+  survey. Workers preload allowed HANDOFF.md, AGENTS.md, README.md,
+  docs/README.md and ROADMAP.md after explicit hints (eight files, 4,000 characters
+  per file, 12,000 characters total). Preloads retain file beginnings and stay
+  pinned through trimming; project status notes and documentation links should
+  guide targeted requirements/test/source checks. Previous generated context
+  checkpoints are replaced rather than nested. Trimming refreshes duplicate read,
+  list and search protection only for requests no longer present in retained
+  context. Model-authored plan findings are surfaced as worker assessments.
+
+Free-worker repetition allowance is twelve consecutive repeated-observation
+windows (previously three), with smaller-subtask coaching at twelve-action
+checkpoints. Report progress_diagnostics.partial_progress includes confirmed
+file mutations, distinct successful command results, new successful observations,
+new failure diagnostics and repository change checkpoints. Model-completed plan
+steps are separate unverified claims. worker_outcomes aggregates activity counters
+with measured-run coverage; these are not acceptance-verified subtasks/deliveries.
+
+
+When a newest parallel source batch cannot fit worker history, fitting first
+removes optional action-metadata duplication, then shortens read_file pages
+structurally. Paired tool calls/results, source beginnings, exact continuation
+line/column cursors and pinned owner/task/plan/feedback remain intact. This
+prevents oversized source batches from disappearing before the next action;
+shortened pages explicitly report context_compacted and require cursor-based
+continuation. This also applies to provider-specific request fitting.
+
+Readiness reviewers must provide a specific owner_question when confirming a
+needs_planning stop. Missing questions receive bounded schema correction; a
+confirmed question is included in the report. See docs/deliverable-readiness.md.
+
+Windows worker shell=powershell uses a base64 script-block invocation through
+-Command so redirected errors remain text rather than CLIXML. Progress records
+no longer evict earlier errors from the bounded output tail. Script quoting,
+multiline source, stdout/stderr separation and exit codes remain covered by
+Windows regressions. See docs/releases/1.0.117.md.
+
+Worker command process-creation failures return `command_launch_failed` with
+bounded/redacted OS diagnostics, errno/winerror, shell/interpreter and null exit
+status. No process output or success is invented. This keeps evidence in the
+worker dialogue and continuation instead of crashing the run. There is no
+automatic retry, access bypass or permission change; cancellation propagates.
+See docs/releases/1.0.118.md.
+
+PowerShell source is passed directly as a single `-Command` argument, preserving
+Windows argv quoting and native host exit behavior. This replaces the 1.0.117
+decode/execute wrapper, which Defender denied on this machine for benign build
+tool probes. Defender settings/permissions are unchanged; readable errors and
+multiline/quoted source remain covered by regression tests.

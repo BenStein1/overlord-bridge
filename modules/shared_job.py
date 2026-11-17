@@ -39,17 +39,25 @@ through ``attach`` (untested — see PROGRESS.md).
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
-import pty
 import struct
 import subprocess
-import termios
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # Windows: shared Claude PTY attachment is optional.
+    fcntl = None
+    pty = None
+    termios = None
+
+PTY_ATTACH_SUPPORTED = all(module is not None for module in (fcntl, pty, termios))
 
 log = logging.getLogger("overlord.shared_job")
 
@@ -258,6 +266,8 @@ def _reply_status(transcript: Path, message: str) -> "tuple[str | None, bool]":
 
     chunks: list[str] = []
     done = False
+    shell_calls: dict[str, tuple[object, object]] = {}
+    from modules.command_activity import log_shared_shell
     for rec in recs[anchor + 1:]:
         typ = rec.get("type")
         if typ == "user":
@@ -270,8 +280,23 @@ def _reply_status(transcript: Path, message: str) -> "tuple[str | None, bool]":
             if not is_tool_result:
                 done = True
                 break
+            for block in content:
+                if isinstance(block, dict) and block.get("tool_use_id") in shell_calls:
+                    tool_id = block["tool_use_id"]
+                    command, cwd = shell_calls[tool_id]
+                    log_shared_shell(transcript, tool_id, "failed" if block.get("is_error") else "completed",
+                                     command, cwd)
             continue
         if typ == "assistant":
+            content = rec.get("message", {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
+                    tool_id = block.get("id")
+                    if isinstance(tool_id, str):
+                        command = (block.get("input") or {}).get("command", "")
+                        cwd = rec.get("cwd", "")
+                        shell_calls[tool_id] = (command, cwd)
+                        log_shared_shell(transcript, tool_id, "requested", command, cwd)
             t = _text_of(rec).strip()
             if t:
                 chunks.append(t)
@@ -567,22 +592,37 @@ def inject(
       half-typed terminal line no longer blocks delivery -- so this is now rare.
       The caller must not wipe the pin.
     """
+    if not PTY_ATTACH_SUPPORTED:
+        log.info("Shared Claude job attachment is unavailable on this platform.")
+        return None
+
     transcript = transcript_for(job)
     if transcript is None:
         log.warning("No transcript found for shared job %s.", job.job_id)
         return None
 
     master_fd, slave_fd = pty.openpty()
-    fcntl.ioctl(
-        slave_fd, termios.TIOCSWINSZ,
-        struct.pack("HHHH", ATTACH_ROWS, ATTACH_COLS, 0, 0),
-    )
-    proc = subprocess.Popen(
-        ["claude", "attach", job.job_id],
-        stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
-        start_new_session=True,
-    )
-    os.close(slave_fd)
+    try:
+        fcntl.ioctl(
+            slave_fd, termios.TIOCSWINSZ,
+            struct.pack("HHHH", ATTACH_ROWS, ATTACH_COLS, 0, 0),
+        )
+        proc = subprocess.Popen(
+            ["claude", "attach", job.job_id],
+            stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+            start_new_session=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - e.g. `claude` missing from PATH
+        # Documented contract: an attach failure is a hard None, never a raise,
+        # and it must not leak the pty pair (one per failed Telegram message).
+        log.error("Could not attach to shared job %s: %s", job.job_id, exc)
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        return None
+    finally:
+        os.close(slave_fd)
 
     try:
         # Ben's directive (2026-07-17): DELIVER the message regardless of what is

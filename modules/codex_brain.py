@@ -15,7 +15,7 @@ brain:
     (``item/commandExecution/requestApproval``,
     ``item/fileChange/requestApproval``) by routing them through the SAME
     :class:`PermissionGate` the Claude path uses (off-limits pre-screen +
-    Telegram Allow/Deny + timeout). Allow -> ``accept``; Deny -> ``decline``;
+    Telegram permission choices + timeout). Allow -> ``accept``; Deny -> ``decline``;
     timeout -> ``cancel``.
 
 Protocol method names, params, and the approval decision values were checked
@@ -35,12 +35,18 @@ import logging
 import os
 import shutil
 import socket
+from collections import deque
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 from modules.brain import Brain, PermissionGate
+from modules.command_activity import log_command
+from modules.token_meter import estimate_tokens, subtract_usage
 
 log = logging.getLogger("overlord.codex")
+
+# Reasoning-effort levels Codex accepts (``model_reasoning_effort``).
+EFFORT_LEVELS = ("minimal", "low", "medium", "high")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INSTRUCTIONS_FILE = PROJECT_ROOT / "AGENTS.md"
@@ -49,6 +55,7 @@ ENV_INSTRUCTIONS_FILE = "OVERLORD_CODEX_INSTRUCTIONS_FILE"
 CODEX_USAGE_CACHE = Path.home() / ".cache" / "overlord" / "codex_usage.json"
 VISIBLE_REPORT_PREFIX = "[BRIDGE/SYSTEM WORKER STATUS]"
 APP_SERVER_STREAM_LIMIT_BYTES = 64 * 1024 * 1024
+CONTROL_REQUEST_TIMEOUT = 2.0
 DEFAULT_APP_SERVER_SOCKET = PROJECT_ROOT / "run" / "codex-app-server.sock"
 
 # --- checked JSON-RPC surface (codex app-server) ----------------------------
@@ -59,6 +66,7 @@ M_THREAD_RESUME = "thread/resume"
 M_THREAD_INJECT_ITEMS = "thread/inject_items"
 M_TURN_START = "turn/start"
 M_TURN_INTERRUPT = "turn/interrupt"
+M_ACCOUNT_RATE_LIMITS_READ = "account/rateLimits/read"
 # Client -> server notifications
 M_INITIALIZED = "initialized"
 # Server -> client streaming notifications
@@ -84,12 +92,17 @@ DECISION_CANCEL = "cancel"
 class CodexError(RuntimeError):
     """Raised for unrecoverable Codex App Server problems (binary missing, etc.)."""
 
+    def __init__(self, message: str, *, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
 
 def _find_rate_limits(obj: Any) -> dict[str, Any] | None:
     if isinstance(obj, dict):
-        rate_limits = obj.get("rate_limits")
-        if isinstance(rate_limits, dict):
-            return rate_limits
+        for key in ("rate_limits", "rateLimits"):
+            rate_limits = obj.get(key)
+            if isinstance(rate_limits, dict):
+                return rate_limits
         for value in obj.values():
             found = _find_rate_limits(value)
             if found is not None:
@@ -113,10 +126,10 @@ def _codex_usage_from_rate_limits(
         if not isinstance(data, dict):
             return None
         try:
-            used = float(data.get("used_percent") or 0)
+            used = float(data.get("used_percent", data.get("usedPercent", 0)) or 0)
         except (TypeError, ValueError):
             used = 0.0
-        resets_at = data.get("resets_at")
+        resets_at = data.get("resets_at", data.get("resetsAt"))
         reset_passed = isinstance(resets_at, (int, float)) and resets_at <= now
         effective_used = 0.0 if reset_passed else used
         return {
@@ -130,7 +143,9 @@ def _codex_usage_from_rate_limits(
     for candidate in (rate_limits.get("primary"), rate_limits.get("secondary")):
         if not isinstance(candidate, dict):
             continue
-        minutes = candidate.get("window_minutes")
+        minutes = candidate.get(
+            "window_minutes", candidate.get("windowDurationMins")
+        )
         if minutes == 300:
             windows["session"] = window(candidate)
         elif minutes == 10080:
@@ -141,9 +156,29 @@ def _codex_usage_from_rate_limits(
         "session": windows.get("session"),
         "weekly": windows.get("weekly"),
         "age_hours": 0.0,
-        "plan_type": rate_limits.get("plan_type"),
+        "plan_type": rate_limits.get("plan_type", rate_limits.get("planType")),
         "source": "codex_app_server",
     }
+
+
+def _write_codex_usage_cache(usage: dict[str, Any]) -> None:
+    try:
+        CODEX_USAGE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CODEX_USAGE_CACHE.write_text(json.dumps(usage), encoding="utf-8")
+    except OSError as exc:
+        log.debug("Could not write Codex usage cache: %s", exc)
+
+
+def _read_codex_usage_cache() -> dict[str, Any] | None:
+    try:
+        usage = json.loads(CODEX_USAGE_CACHE.read_text(encoding="utf-8"))
+        if isinstance(usage, dict):
+            age = datetime.datetime.now().timestamp() - CODEX_USAGE_CACHE.stat().st_mtime
+            usage["age_hours"] = round(max(0, age) / 3600, 1)
+            return usage
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 def _record_codex_usage_cache_from_message(msg: dict[str, Any]) -> None:
@@ -153,11 +188,7 @@ def _record_codex_usage_cache_from_message(msg: dict[str, Any]) -> None:
     usage = _codex_usage_from_rate_limits(rate_limits)
     if usage is None:
         return
-    try:
-        CODEX_USAGE_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        CODEX_USAGE_CACHE.write_text(json.dumps(usage), encoding="utf-8")
-    except OSError as exc:
-        log.debug("Could not write Codex usage cache: %s", exc)
+    _write_codex_usage_cache(usage)
 
 
 class UnixWebSocketTransport:
@@ -263,6 +294,7 @@ class UnixWebSocketTransport:
 
 class CodexBrain(Brain):
     name = "codex"
+    supports_effort = True
 
     def __init__(
         self,
@@ -272,6 +304,7 @@ class CodexBrain(Brain):
         model: str | None,
         session_file: Path,
         codex_bin: str = "codex",
+        effort: str | None = None,
         approval_policy: str = "on-request",
         sandbox: str = "read-only",
         developer_instructions: str | None = None,
@@ -281,6 +314,7 @@ class CodexBrain(Brain):
         self.gate = gate
         self.cwd = cwd
         self.model = model or None
+        self.effort = (effort or "").strip().lower() or None
         self.session_file = session_file
         self.codex_bin = codex_bin
         self.approval_policy = approval_policy
@@ -309,12 +343,36 @@ class CodexBrain(Brain):
         self._delta_buf: dict[str, str] = {}
         self._reader_task: asyncio.Task | None = None
         self._write_lock = asyncio.Lock()
+        self._server_requests: dict[asyncio.Task, str | None] = {}
+        self._server_request_lock = asyncio.Lock()
+        self._completed_turns = deque(maxlen=256)
         self._visible_report_turn_active = False
         self._active_turn_id: str | None = None
+        self._active_model: str | None = self.model
+        self._model_provider: str | None = None
+        self._thread_token_usage: dict[str, Any] | None = None
+        # Cumulative counters as of the end of the previous turn. Codex reports
+        # a per-turn ``last`` block, but older app-servers only publish running
+        # totals, so keep the previous snapshot and difference it as a fallback.
+        self._token_usage_total: dict[str, Any] | None = None
+        self._prev_token_usage_total: dict[str, Any] | None = None
+        self._last_turn_token_usage: dict[str, Any] | None = None
+        self.last_turn_usage: dict[str, Any] | None = None
+        self.last_turn_cost_usd: float | None = None
+        self.last_turn_outcome: str = "ok"
+        # Set once a thread/start rejects the effort parameter, so we stop
+        # sending it instead of retrying on every reconnect.
+        self._effort_unsupported = False
         # mtime of the thread's rollout file at our last load — used to detect
         # terminal `codex resume` turns on the SAME thread so Telegram picks
         # them up (parity with the Claude brain). See _maybe_refresh.
         self._loaded_mtime: float = 0.0
+        self._compaction_active = False
+        self._compaction_done: asyncio.Event | None = None
+        self._compaction_item_completed = False
+        self._compaction_turn_completed = False
+        self.compaction_status = "idle"
+        self.context_snapshot = None
 
     @property
     def session_id(self) -> str | None:
@@ -336,7 +394,7 @@ class CodexBrain(Brain):
             self._proc.stdin.write(data)
             await self._proc.stdin.drain()
 
-    async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _request(self, method: str, params: Any) -> dict[str, Any]:
         """Send a client->server request and await its result."""
         if self._reader_task is not None and self._reader_task.done():
             raise CodexError("Codex app-server stream closed.")
@@ -345,10 +403,9 @@ class CodexBrain(Brain):
         self._pending[req_id] = fut
         try:
             await self._send({"id": req_id, "method": method, "params": params})
-        except Exception:
+            return await fut
+        finally:
             self._pending.pop(req_id, None)
-            raise
-        return await fut
 
     async def _notify(self, method: str, params: dict[str, Any]) -> None:
         await self._send({"method": method, "params": params})
@@ -395,10 +452,17 @@ class CodexBrain(Brain):
             log.exception("Codex reader loop crashed")
         finally:
             # Unblock anyone waiting on the process if it died.
+            self._cancel_server_requests()
             for fut in self._pending.values():
                 if not fut.done():
                     fut.set_exception(CodexError("Codex app-server stream closed."))
             self._pending.clear()
+            if self._compaction_active:
+                self._turn_error = self._turn_error or "Codex stream closed; compaction completion is unknown."
+                self.compaction_status = "uncertain"
+                self.last_turn_outcome = "error"
+                if self._compaction_done is not None:
+                    self._compaction_done.set()
             if self._turn_queue is not None:
                 self._turn_error = self._turn_error or "Codex app-server stream closed."
                 self._turn_queue.put_nowait(None)
@@ -412,7 +476,10 @@ class CodexBrain(Brain):
             if fut is None or fut.done():
                 return
             if "error" in msg:
-                fut.set_exception(CodexError(str(msg["error"])))
+                error = msg["error"]
+                fut.set_exception(CodexError(
+                    str(error), code=error.get("code") if isinstance(error, dict) else None,
+                ))
             else:
                 fut.set_result(msg.get("result", {}))
             return
@@ -423,19 +490,63 @@ class CodexBrain(Brain):
 
         # 2) Server-initiated request (has an id) -> we must reply.
         if "id" in msg:
-            await self._handle_server_request(msg)
+            # Operator waits must not block RPC replies or turn notifications.
+            task = asyncio.create_task(self._serve_server_request(msg))
+            self._server_requests[task] = (msg.get("params") or {}).get("turnId")
+            task.add_done_callback(self._server_request_finished)
             return
 
         # 3) Notification (no id).
         self._handle_notification(method, msg.get("params") or {})
 
     # ---------------------------------------------------------------- approvals
+    async def _serve_server_request(self, msg: dict[str, Any]) -> None:
+        try:
+            async with self._server_request_lock:
+                await self._handle_server_request(msg)
+        except asyncio.CancelledError:
+            try:
+                async with asyncio.timeout(CONTROL_REQUEST_TIMEOUT):
+                    await self._respond(msg.get("id"), self._decline_result(msg.get("method")))
+            except Exception:
+                pass
+            raise
+        except Exception:
+            await self._respond(msg.get("id"), self._decline_result(msg.get("method")))
+
+    @staticmethod
+    def _decline_result(method: str | None) -> dict[str, Any]:
+        if method == R_TOOL_USER_INPUT:
+            return {"answers": {}}
+        return {"decision": DECISION_CANCEL if method in APPROVAL_METHODS else DECISION_DECLINE}
+
+    def _server_request_finished(self, task: asyncio.Task) -> None:
+        self._server_requests.pop(task, None)
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("Codex interactive request handler failed.")
+
+    def _cancel_server_requests(self, turn_id: str | None = None) -> None:
+        for task, requested_turn in list(self._server_requests.items()):
+            if turn_id is None or requested_turn is None or requested_turn == turn_id:
+                task.cancel()
+
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
         method = msg.get("method")
         req_id = msg.get("id")
         params = msg.get("params") or {}
 
-        if self._visible_report_turn_active:
+        if params.get("threadId") and params["threadId"] != self._thread_id:
+            await self._respond(req_id, self._decline_result(method))
+            return
+
+        # Recheck after acquiring the ordering lock: completion may arrive while
+        # this request is queued, or before the server delivers a late request.
+        requested_turn = params.get("turnId")
+        if requested_turn and (self._thread_id, requested_turn) in self._completed_turns:
+            await self._respond(req_id, self._decline_result(method))
+            return
+
+        if self._visible_report_turn_active or self._compaction_active:
             await self._decline_visible_report_request(req_id, method)
             return
 
@@ -445,8 +556,11 @@ class CodexBrain(Brain):
             await self._respond(req_id, {"decision": decision})
             return
 
-        if method in (R_TOOL_USER_INPUT, R_MCP_ELICITATION):
-            # We have no interactive text channel beyond Allow/Deny; decline.
+        if method == R_TOOL_USER_INPUT:
+            await self._respond(req_id, await self._request_user_input(params))
+            return
+
+        if method == R_MCP_ELICITATION:
             log.info("Declining unsupported server request %s", method)
             await self._respond(req_id, {"decision": DECISION_DECLINE})
             return
@@ -461,19 +575,95 @@ class CodexBrain(Brain):
     ) -> None:
         """Keep opt-in report turns from taking actions or prompting Ben."""
         log.warning("Declining %s during bridge visible worker-report turn", method)
-        decision = DECISION_CANCEL if method in APPROVAL_METHODS else DECISION_DECLINE
-        await self._respond(req_id, {"decision": decision})
+        await self._respond(req_id, self._decline_result(method))
+
+    async def _request_user_input(
+        self, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Render Codex request_user_input questions as Telegram buttons."""
+        answers: dict[str, dict[str, list[str]]] = {}
+        questions = params.get("questions")
+        if not isinstance(questions, list):
+            return {"answers": answers}
+        if len(questions) > 4:
+            return {"answers": answers}
+        keys = [q.get("id") if isinstance(q, dict) else None for q in questions]
+        if (any(not isinstance(key, str) or not key.strip() for key in keys)
+                or len({key.strip() for key in keys}) != len(keys)
+                or any(not isinstance(q.get("question"), str) or not q["question"].strip()
+                       for q in questions)):
+            return {"answers": {}}
+        if any(q.get("isSecret") for q in questions):
+            self.gate.telegram.send(self.gate.owner,
+                "🔒 Codex requested secret input. Overlord will not collect secrets through Telegram.")
+            return {"answers": {}}
+        review = []
+        raw_answers = {}
+        for index, item in enumerate(questions):
+            if not isinstance(item, dict):
+                continue
+            question_id = str(item.get("id") or "").strip()
+            question = str(item.get("question") or "").strip()
+            if not question_id or not question:
+                continue
+            if question_id in answers:
+                return {"answers": {}}
+            if item.get("isSecret"):
+                self.gate.telegram.send(
+                    self.gate.owner,
+                    "🔒 Codex requested secret input. Overlord will not collect "
+                    "secrets through Telegram.",
+                )
+                return {"answers": {}}
+            header = str(item.get("header") or "Question").strip()
+            options = []
+            for option in item.get("options") or []:
+                if not isinstance(option, dict):
+                    continue
+                label = str(option.get("label") or "").strip()
+                if label:
+                    options.append(
+                        (label, str(option.get("description") or "").strip())
+                    )
+            prompt = f"❓ {header}\n\n{question}"
+            if len(questions) > 1:
+                prompt = f"Question {index + 1} of {len(questions)}\n\n" + prompt
+            answer = await self.gate.choose(prompt, options[:8])
+            if not answer:
+                return {"answers": {}}
+            answers[question_id] = {"answers": [answer] if answer else []}
+            raw_answers[question_id] = answer
+            review.append({"key": question_id, "prompt": prompt, "options": options[:8]})
+        if len(review) > 1:
+            reviewed = await self.gate.review_answers(review, raw_answers)
+            if reviewed is None:
+                return {"answers": {}}
+            answers = {key: {"answers": [value]} for key, value in reviewed.items()}
+        return {"answers": answers}
 
     async def _approve(self, method: str, params: dict[str, Any]) -> bool:
         """Route a Codex approval through the shared gate. True=accept."""
+        action = {
+            key: value for key, value in params.items()
+            if key not in {"turnId", "itemId", "approvalId", "requestId"}
+        }
         if method == R_EXEC_APPROVAL:
             command = params.get("command") or ""
             cwd = params.get("cwd") or ""
-            detail = command or "(command execution)"
+            detail = (
+                " ".join(str(part) for part in command)
+                if isinstance(command, list) else str(command)
+            ) or "(command execution)"
             if cwd:
                 detail = f"{detail}\n(cwd: {cwd})"
-            candidates = [command, cwd]
-            return await self.gate.request("Codex: run command", detail, candidates)
+            candidates = (
+                [str(part) for part in command]
+                if isinstance(command, list) else [str(command)]
+            ) + [cwd]
+            return await self.gate.request(
+                "Codex: run command", detail, candidates,
+                context={"workspace": self.cwd, "request": action},
+            )
 
         # File-change approval. The params don't always carry the path inline,
         # so surface the reason and let the operator decide after the shared
@@ -481,10 +671,67 @@ class CodexBrain(Brain):
         reason = params.get("reason") or "Codex wants to write file changes."
         grant_root = params.get("grantRoot") or ""
         candidates = [grant_root]
-        return await self.gate.request("Codex: apply file changes", reason, candidates)
+        return await self.gate.request(
+            "Codex: apply file changes", reason, candidates,
+            context={
+                "workspace": self.cwd, "request": action,
+                "paths": [grant_root] if grant_root else [],
+            },
+        )
 
     # ---------------------------------------------------------------- streaming
     def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
+        thread_id = params.get("threadId")
+        if thread_id and self._thread_id and thread_id != self._thread_id:
+            return
+        if method in {"item/started", N_ITEM_COMPLETED}:
+            item = params.get("item") or {}
+            if item.get("type") == "commandExecution":
+                log_command("codex", "started" if method == "item/started" else item.get("status", "completed"),
+                            item.get("command", ""), item.get("cwd", self.cwd),
+                            exit_code=item.get("exitCode"))
+            if item.get("type") == "contextCompaction":
+                self.context_snapshot = None
+                self.compaction_status = (
+                    "running" if method == "item/started" else "completed"
+                )
+                if method == N_ITEM_COMPLETED:
+                    self._compaction_item_completed = True
+                    if self._compaction_done is not None and self._compaction_turn_completed:
+                        self._compaction_active = False
+                        self._compaction_done.set()
+        if method == "thread/tokenUsage/updated":
+            token_usage = params.get("tokenUsage")
+            if isinstance(token_usage, dict):
+                total = token_usage.get("total")
+                if isinstance(total, dict):
+                    last = token_usage.get("last")
+                    self._token_usage_total = dict(total)
+                    if isinstance(last, dict):
+                        # Codex already isolates the current turn for us; keep
+                        # the whole block so in/out/cached survive to the ledger
+                        # instead of being flattened to a single total.
+                        self._last_turn_token_usage = dict(last)
+                    self._thread_token_usage = {
+                        **total,
+                        "lastTotalTokens": (
+                            last.get("totalTokens") if isinstance(last, dict) else None
+                        ),
+                        "modelContextWindow": token_usage.get("modelContextWindow"),
+                    }
+                    used = last.get("totalTokens") if isinstance(last, dict) else None
+                    maximum = token_usage.get("modelContextWindow")
+                    if type(used) is int and type(maximum) is int and 0 <= used <= maximum and maximum > 0:
+                        self.context_snapshot = {
+                            "used": used, "maximum": maximum, "percentage": used / maximum * 100,
+                            "session_id": self.session_id, "model": self.model,
+                            "observed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                            "source": "last native request usage", "unit": "tokens",
+                        }
+                    else:
+                        self.context_snapshot = None
+            return
+
         if method == N_AGENT_DELTA:
             # Buffer deltas per item; flush as one message on item/completed so
             # Telegram gets coherent replies, not a flood of fragments.
@@ -517,6 +764,9 @@ class CodexBrain(Brain):
         if method == N_TURN_COMPLETED:
             turn = params.get("turn") or {}
             turn_id = turn.get("id")
+            if isinstance(turn_id, str) and turn_id:
+                self._completed_turns.append((self._thread_id, turn_id))
+            self._cancel_server_requests(turn_id)
             if isinstance(turn_id, str) and turn_id == self._active_turn_id:
                 self._active_turn_id = None
             status = turn.get("status")
@@ -524,9 +774,25 @@ class CodexBrain(Brain):
                 status = status.get("type")
             if status in N_TURN_FAILED_STATUSES:
                 err = (turn.get("error") or {})
+                # An earlier "error" notification carries the real cause; only
+                # fall back to the generic text when nothing better was captured.
                 self._turn_error = (
-                    err.get("message") if isinstance(err, dict) else None
-                ) or f"Codex turn {status}."
+                    (err.get("message") if isinstance(err, dict) else None)
+                    or self._turn_error
+                    or f"Codex turn {status}."
+                )
+                if self._compaction_active:
+                    self.compaction_status = "failed"
+                    self._compaction_active = False
+                    if self._compaction_done is not None:
+                        self._compaction_done.set()
+            elif self._compaction_active and status == "completed":
+                self._compaction_turn_completed = True
+                if self._compaction_item_completed:
+                    self.compaction_status = "completed"
+                    self._compaction_active = False
+                    if self._compaction_done is not None:
+                        self._compaction_done.set()
             if self._turn_queue is not None:
                 self._turn_queue.put_nowait(None)
             return
@@ -781,26 +1047,54 @@ class CodexBrain(Brain):
             common["developerInstructions"] = self.developer_instructions
         if self.model:
             common["model"] = self.model
+        if self.effort and not self._effort_unsupported:
+            common["effort"] = self.effort
+
+        async def call(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            """Issue a thread request, retrying once without ``effort``.
+
+            ``effort`` is a newer app-server parameter. Rather than pin a Codex
+            version, send it optimistically and drop it permanently the first
+            time a server rejects it — an old Codex keeps working, a new one
+            gets the setting.
+            """
+            try:
+                return await self._request(method, params)
+            except CodexError as exc:
+                if "effort" not in params:
+                    raise
+                log.warning(
+                    "Codex rejected the effort parameter (%s); "
+                    "continuing without it.",
+                    exc,
+                )
+                self._effort_unsupported = True
+                stripped = {k: v for k, v in params.items() if k != "effort"}
+                return await self._request(method, stripped)
 
         if resume:
             try:
-                result = await self._request(
-                    M_THREAD_RESUME, {**common, "threadId": resume}
-                )
+                result = await call(M_THREAD_RESUME, {**common, "threadId": resume})
             except CodexError as exc:
                 if not fallback_to_fresh:
                     raise
                 log.warning("Codex resume of %s failed (%s); starting fresh.", resume, exc)
-                self.session_file.unlink(missing_ok=True)
-                self._thread_id = None
-                result = await self._request(M_THREAD_START, common)
+                # The pin is replaced by _save_thread_id below once the new thread
+                # exists; deleting it first would lose it if app-server is down.
+                result = await call(M_THREAD_START, dict(common))
         else:
-            result = await self._request(M_THREAD_START, common)
+            result = await call(M_THREAD_START, dict(common))
 
         thread = result.get("thread") or {}
         thread_id = thread.get("id")
         if not thread_id:
             raise CodexError(f"Codex did not return a thread id: {result}")
+        self._active_model = result.get("model") or self.model or "default"
+        self._model_provider = result.get("modelProvider")
+        self._thread_token_usage = None
+        self._token_usage_total = None
+        self._prev_token_usage_total = None
+        self._last_turn_token_usage = None
         self._save_thread_id(thread_id)
 
     async def connect(self, resume: str | None = None) -> None:
@@ -821,14 +1115,63 @@ class CodexBrain(Brain):
             self._thread_id,
         )
 
+    async def routing_model_ids(self) -> set[str]:
+        """Read the visible native catalog, without claiming account entitlement."""
+        models = set()
+        cursors = set()
+        cursor = None
+        async with asyncio.timeout(5):
+            for _ in range(10):
+                page = await self._request("model/list", {
+                    "cursor": cursor, "limit": 100, "includeHidden": False})
+                data = page.get("data")
+                if not isinstance(data, list) or len(data) > 100:
+                    raise ValueError("Invalid native model catalog")
+                for entry in data:
+                    if not isinstance(entry, dict) or not isinstance(entry.get("hidden"), bool):
+                        raise ValueError("Invalid native model entry")
+                    model = entry.get("model")
+                    if not isinstance(model, str) or not model.strip():
+                        raise ValueError("Invalid native model ID")
+                    if entry["hidden"]:
+                        continue
+                    if model in models:
+                        raise ValueError("Duplicate native model ID")
+                    models.add(model)
+                cursor = page.get("nextCursor")
+                if cursor is None:
+                    return models
+                if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                    raise ValueError("Invalid native catalog cursor")
+                cursors.add(cursor)
+        raise ValueError("Native model catalog exceeds page budget")
+
+    async def model_options(self) -> list[tuple[str, str]]:
+        try:
+            names = sorted(await self.routing_model_ids())
+        except Exception as exc:  # noqa: BLE001 - fall back to the configured model
+            log.info("Codex model catalog unavailable for /model: %s", exc)
+            names = []
+        if self.model and self.model not in names:
+            names.append(self.model)
+        return [(name, "") for name in names]
+
+    async def effort_options(self) -> list[tuple[str, str]]:
+        return [("default", "engine default")] + [(level, "") for level in EFFORT_LEVELS]
+
     async def reset(self) -> None:
+        self._cancel_server_requests()
         self.session_file.unlink(missing_ok=True)
         self._thread_id = None
+        self._compaction_active = False
+        self.compaction_status = "idle"
+        self.context_snapshot = None
         await self._start_thread(None)
         self._record_mtime()
         log.info("Codex thread reset via /new (new thread=%s)", self._thread_id)
 
     async def disconnect(self) -> None:
+        self._cancel_server_requests()
         if self._reader_task is not None:
             self._reader_task.cancel()
         if self._proc is not None:
@@ -850,25 +1193,129 @@ class CodexBrain(Brain):
         # In shared TUI mode the app-server owns the user's live terminal socket.
         # Leave it running across bridge restarts; the next bridge process will reconnect.
 
+    async def status(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        """Fetch current rate limits without consuming a model turn."""
+        usage: dict[str, Any] | None = None
+        usage_note: str | None = None
+        try:
+            result = await asyncio.wait_for(
+                self._request(M_ACCOUNT_RATE_LIMITS_READ, None), timeout=5
+            )
+            rate_limits = _find_rate_limits(result)
+            if rate_limits is not None:
+                usage = _codex_usage_from_rate_limits(rate_limits)
+                if usage is not None:
+                    _write_codex_usage_cache(usage)
+        except Exception as exc:  # noqa: BLE001 - cached status remains useful
+            log.warning("Could not refresh Codex rate limits for /status: %s", exc)
+            usage_note = "Usage is from the last cached update."
+        if usage is None:
+            usage = _read_codex_usage_cache()
+            if usage is not None and usage_note is None:
+                usage_note = "Usage is from the last cached update."
+        return {
+            "brain": self.name,
+            "model": self._active_model or self.model or "default",
+            "effort": self.effort,
+            "model_provider": self._model_provider,
+            "session_id": self.session_id,
+            "usage": usage,
+            "usage_note": usage_note,
+            "tokens": self._thread_token_usage,
+        }
+
+    # ------------------------------------------------------------- runtime knobs
+    async def _restart_thread_in_place(self, what: str) -> str | None:
+        """Re-open the CURRENT thread so a new model/effort takes effect.
+
+        Codex binds the model to the thread at start time, so unlike Claude this
+        cannot be a field change alone. Resuming the same thread id keeps the
+        conversation intact — the operator changes gears, not topics. On failure
+        the previous value is already gone from the object, so the caller
+        restores it.
+        """
+        if self._thread_id is None:
+            return None
+        try:
+            await self._start_thread(self._thread_id, fallback_to_fresh=False)
+        except Exception as exc:  # noqa: BLE001 - report, never kill the bridge
+            log.warning("Could not apply the new %s to the Codex thread: %s", what, exc)
+            return f"Codex refused the new {what}: {exc}"
+        return None
+
+    async def set_model(self, model: str) -> str | None:
+        name = (model or "").strip()
+        if not name:
+            return "Give a model name, e.g. /model gpt-5-codex"
+        previous = self.model
+        self.model = name
+        error = await self._restart_thread_in_place("model")
+        if error is not None:
+            self.model = previous
+            return error
+        self._active_model = name
+        self.context_snapshot = None
+        return None
+
+    async def set_effort(self, effort: str) -> str | None:
+        level = (effort or "").strip().lower()
+        if level not in ("", "default", "auto", "off", "none") and level not in EFFORT_LEVELS:
+            return f"Unknown effort {level!r}. Choose: {', '.join(EFFORT_LEVELS)}"
+        previous = self.effort
+        self.effort = None if level in ("", "default", "auto", "off", "none") else level
+        error = await self._restart_thread_in_place("effort")
+        if error is not None:
+            self.effort = previous
+            return error
+        if self._effort_unsupported:
+            self.effort = previous  # the server ignores it, so do not claim it
+            return (
+                "This Codex build does not accept a reasoning-effort setting; "
+                "nothing was changed."
+            )
+        return None
+
+    async def count_input_tokens(self, text: str) -> tuple[int | None, str]:
+        """Codex exposes no counting endpoint, so quote from the local model."""
+        if not text.strip():
+            return 0, "estimate"
+        return estimate_tokens(text), "estimate"
+
     async def query(self, text: str) -> AsyncIterator[str]:
+        if self._compaction_active:
+            raise RuntimeError("Compaction has not settled; inspect /context first.")
         if self._thread_id is None:
             raise RuntimeError("CodexBrain.query called before connect()")
+        # Per-turn accounting starts clean so a turn that reports nothing can't
+        # be recorded twice off the previous turn's numbers.
+        self.last_turn_usage = None
+        self.last_turn_cost_usd = None
+        self.last_turn_outcome = "ok"
+        self._last_turn_token_usage = None
+        self._prev_token_usage_total = (
+            dict(self._token_usage_total)
+            if isinstance(self._token_usage_total, dict)
+            else None
+        )
         # Pull in any terminal `codex resume` turns on this thread first.
         await self._maybe_refresh()
         self._turn_queue = asyncio.Queue()
         self._turn_error = None
         self._delta_buf.clear()
 
-        result = await self._request(
-            M_TURN_START,
-            {
-                "threadId": self._thread_id,
-                "input": [{"type": "text", "text": text}],
-            },
-        )
-        self._set_active_turn_id_from_result(result)
-
+        # The request is inside the try so a rejected turn/start still clears
+        # the queue; a stale one makes compact() think a turn is in flight.
         try:
+            result = await self._request(
+                M_TURN_START,
+                {
+                    "threadId": self._thread_id,
+                    "input": [{"type": "text", "text": text}],
+                    **({"model": self.model} if self.model else {}),
+                },
+            )
+            self._set_active_turn_id_from_result(result)
+
             while True:
                 chunk = await self._turn_queue.get()
                 if chunk is None:
@@ -877,6 +1324,13 @@ class CodexBrain(Brain):
                     yield chunk
         finally:
             self._turn_queue = None
+            self._cancel_server_requests(self._active_turn_id)
+            # Book the usage here, not after the loop: /stop and /steer cancel
+            # this generator mid-await, so anything below the try would never
+            # run and an interrupted turn's tokens would go unreported.
+            self.last_turn_usage = self._resolve_turn_usage()
+            if self._turn_error:
+                self.last_turn_outcome = "error"
 
         # Our own turn just bumped the rollout mtime; record it so the next
         # refresh only fires on genuinely external (terminal) changes.
@@ -884,6 +1338,61 @@ class CodexBrain(Brain):
 
         if self._turn_error:
             yield f"⚠️ {self._turn_error}"
+
+    def _resolve_turn_usage(self) -> dict[str, Any] | None:
+        """Per-turn counters: Codex's own ``last`` block, else a total delta."""
+        if isinstance(self._last_turn_token_usage, dict):
+            return dict(self._last_turn_token_usage)
+        if isinstance(self._token_usage_total, dict):
+            delta = subtract_usage(self._token_usage_total, self._prev_token_usage_total)
+            if any(value > 0 for value in delta.values()):
+                return delta
+        return None
+
+    async def compact(self, *, timeout: float = 120) -> str | None:
+        """Wait for contextCompaction completion, not just the RPC acknowledgement."""
+        self.last_turn_usage = None
+        self.last_turn_cost_usd = None
+        self.last_turn_outcome = "ok"
+        if not self._thread_id:
+            return "No Codex conversation is loaded."
+        if self._compaction_active or self._active_turn_id or self._turn_queue:
+            return "Codex has an active operation; compaction was not started."
+        self._prev_token_usage_total = (
+            dict(self._token_usage_total) if self._token_usage_total else None
+        )
+        self._last_turn_token_usage = None
+        self._turn_error = None
+        self._compaction_done = asyncio.Event()
+        self._compaction_item_completed = False
+        self._compaction_turn_completed = False
+        self._compaction_active = True
+        self.compaction_status = "running"
+        try:
+            async with asyncio.timeout(timeout):
+                await self._request("thread/compact/start", {"threadId": self._thread_id})
+                await self._compaction_done.wait()
+            if self.compaction_status == "completed":
+                self._record_mtime()
+                return None
+            self.last_turn_outcome = "error"
+            return self._turn_error or "Codex compaction failed."
+        except asyncio.CancelledError:
+            self.compaction_status = "uncertain"
+            await self.interrupt_active_turn()
+            raise
+        except asyncio.TimeoutError:
+            self.compaction_status = "uncertain"
+            self.last_turn_outcome = "error"
+            return "Compaction timed out; completion is unknown. Inspect /context."
+        except Exception as exc:
+            rejected = isinstance(exc, CodexError) and exc.code is not None
+            self.compaction_status = "failed" if rejected else "uncertain"
+            self._compaction_active = not rejected
+            self.last_turn_outcome = "error"
+            return f"Native compaction could not complete: {exc}"
+        finally:
+            self.last_turn_usage = self._resolve_turn_usage()
 
     async def record_event(
         self, text: str, metadata: dict[str, Any] | None = None
@@ -930,13 +1439,11 @@ class CodexBrain(Brain):
         if self._thread_id is None or target_turn_id is None:
             return False
         try:
-            await self._request(
-                M_TURN_INTERRUPT,
-                {
-                    "threadId": self._thread_id,
-                    "turnId": target_turn_id,
-                },
-            )
+            async with asyncio.timeout(CONTROL_REQUEST_TIMEOUT):
+                await self._request(
+                    M_TURN_INTERRUPT,
+                    {"threadId": self._thread_id, "turnId": target_turn_id},
+                )
         except Exception as exc:  # noqa: BLE001 - best-effort control path
             log.warning("Could not interrupt Codex turn %s: %s", target_turn_id, exc)
             return False
@@ -997,6 +1504,7 @@ class CodexBrain(Brain):
                     "clientUserMessageId": (
                         f"bridge-visible-worker-report-{safe_event_id}"
                     ),
+                    **({"model": self.model} if self.model else {}),
                     "input": [
                         {
                             "type": "text",
@@ -1123,12 +1631,19 @@ def _load_developer_instructions() -> str:
 
     for path in candidates:
         try:
-            text = path.read_text()
+            data = path.read_bytes()
         except FileNotFoundError:
             continue
         except OSError as exc:
             log.warning("Could not read Codex instruction file %s: %s", path, exc)
             continue
+        # UTF-8 first: these files hold em dashes and quotes, which the Windows
+        # default codec turns into mojibake inside the prompt. An ANSI-saved
+        # file still loads (lossily) instead of silently dropping the rules.
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
         if text.strip():
             log.info("Loaded Codex developer instructions from %s", path)
             return text.strip()

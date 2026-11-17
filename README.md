@@ -1,33 +1,83 @@
 # Overlord Bridge
 
+Telegram's native command menu is registered for the owner chat on startup.
+Send `/menu` or `/start` to open a button panel with status, all-engine status,
+model and effort selection, brain options, permission grants, pending questions,
+work status, and Stop Turn. The Session page offers token usage, context,
+compaction, and a new session; the last two require a confirmation tap.
+Navigation edits the same panel, and actions use the existing command handlers.
+Menu setup failures are logged without preventing polling. Restart the bridge
+after upgrading to register the command menu.
+
 Drive a home-rooted **"Overlord"** from Telegram on your phone. The Overlord's
 **brain is swappable**: Claude (the Claude Agent SDK, the default) or OpenAI
 Codex (the `codex app-server`), selected with one env flag.
 
 The Overlord runs in `/home/user`, so it can dispatch agents into any
 `~/Projects/*` or `~/Documents/*` folder. Any action that isn't pre-approved is
-bounced to your phone as an **Allow / Deny** prompt, and an off-limits backstop
-auto-denies obvious secrets — both apply regardless of which brain is active.
+bounced to your phone as an **Allow once / Deny / This exact action (session)**
+prompt, and an
+off-limits backstop auto-denies obvious secrets — both apply regardless of
+which brain is active.
 
 It's a slimmed-down descendant of the `Joshua` assistant: same threaded
 `python-telegram-bot` handler + queue pump, with a pluggable brain behind a
 common interface and a remote permission gate added.
+
+
+## Project work
+
+Start with [PROJECT-WORK.md](PROJECT-WORK.md) for current tasks, requirements,
+acceptance commands and continuation evidence. [AGENT-TASKS.md](AGENT-TASKS.md)
+links the shared agent workflow.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
 | `bridge.py` | Main loop: queue pump → `Brain` → streamed replies; selects the brain from `OVERLORD_BRAIN` |
-| `modules/brain.py` | `Brain` ABC + shared `PermissionGate` (off-limits backstop + Telegram Allow/Deny + timeout) |
+| `modules/brain.py` | `Brain` ABC + shared `PermissionGate` (off-limits backstop + Telegram approval choices + timeout) |
 | `modules/claude_brain.py` | `ClaudeBrain`: the Claude Agent SDK behind the interface |
 | `modules/codex_brain.py` | `CodexBrain`: the Codex App Server (JSON-RPC over stdio or WebSocket) behind the interface |
-| `modules/telegram_handler.py` | Threaded Telegram I/O (owner-gated, chunked, Allow/Deny buttons) |
+| `modules/version.py` | Single version source: package metadata → `pyproject.toml` → fallback, plus the short git revision read straight out of `.git` (no subprocess) |
+| `modules/token_meter.py` | Per-prompt token ledger: normalizes both brains' usage shapes, persists a bounded history, renders the footer / `/tokens` / `/status` blocks, and estimates tokens locally for `/quote` |
+| `modules/telegram_handler.py` | Threaded Telegram I/O (owner-gated, chunked, three-choice permission buttons) |
 | `modules/workers.py` | Dispatch-folder worker runner for Claude, Codex, and local-agent workers; Telegram completion push; worker report audit store |
 | `modules/fetch_relay.py` | Localhost-only headless-Chromium fetch endpoint (`GET /fetch?url=`) for sites that domain-block WebFetch or bot-wall curl; standalone process, own service |
 | `AGENTS.example.md` | Sanitized template of the canonical shared Overlord instruction file (role, dispatch rules, off-limits). Copy to `AGENTS.md`, edit for your machine, then symlink it as `~/.claude/CLAUDE.md` + `~/AGENTS.md` so Claude and Codex share one file. (Your real `AGENTS.md` stays local — it's gitignored.) |
 | `overlord-bridge.service` | `systemd --user` unit |
 | `overlord-fetch-relay.service` | `systemd --user` unit for `modules/fetch_relay.py` |
 | `.env.example` | Config template |
+
+## Scheduled tasks
+
+Use the console's **Schedules** button or `/schedule` in either chat interface.
+Schedules are saved in `run/scheduled-tasks.json` and survive bridge restarts.
+
+```text
+/schedule in 30m Review the build results in my project
+/schedule at 2026-12-01T09:00:00-06:00 Prepare the monthly project summary
+/schedule every 24h Check project status and report changes
+/schedule list
+/schedule pause <id>
+/schedule resume <id>
+/schedule run <id>
+/schedule remove <id>
+```
+
+Overlord must be running to execute schedules. Tasks use the active brain,
+conversation and current permissions; approvals still require a response.
+They wait for foreground turns and background workers to finish, and results appear in normal chat.
+An overdue one-time task runs when the bridge is next idle. Recurring schedules
+use fixed elapsed intervals, so `24h` does not promise the same local wall-clock
+time across daylight-saving changes; missed intervals run once without a backlog.
+Absolute times require a UTC offset or `Z` to avoid timezone ambiguity.
+
+The list shows dispatch state, not task completion. Dispatch is recorded before
+starting to prevent duplicate execution after a crash; a crash at that boundary
+may leave a task marked dispatched without a result. Use `/schedule run <id>` to
+retry deliberately. `/stop` cancels the active turn; pause or remove a recurring
+schedule to prevent future runs. `/new` preserves schedules.
 
 ## Choosing the brain
 
@@ -39,7 +89,7 @@ Set `OVERLORD_BRAIN` in `.env`:
   [Codex setup](#codex-brain-setup) below.
 
 Both brains share the same Telegram I/O, the `.session` persistence file, the
-`/new` reset, and the `PermissionGate` (off-limits auto-deny + Allow/Deny +
+`/new` reset, and the `PermissionGate` (off-limits auto-deny + approval choices +
 timeout). Switching brains is just changing the flag and restarting the service.
 
 ## Setup
@@ -52,7 +102,7 @@ timeout). Switching brains is just changing the flag and restarting the service.
    ```bash
    cd ~/Projects/overlord-bridge
    cp .env.example .env
-   $EDITOR .env          # paste TELEGRAM_BOT_TOKEN and OWNER_CHAT_ID
+   $EDITOR .env          # choose the brain; Telegram credentials are optional
    chmod 600 .env
    ```
 4. **Dependencies** are already installed in `.venv`. To recreate:
@@ -66,7 +116,92 @@ Foreground (for a first test):
 ```bash
 .venv/bin/python bridge.py
 ```
-You should get a `🟢 Overlord online` message in Telegram. Send it a task.
+You should get a `🟢 Overlord v0.1.0+2576523 online` message in Telegram. Send it
+a task.
+
+The version comes from `modules/version.py`, which resolves it once from
+`pyproject.toml`, then installed package metadata, then a hardcoded fallback, and
+appends the short git revision when running from a checkout. Bump
+`pyproject.toml` and nothing else — pyproject deliberately outranks the installed
+metadata, because an editable install's `overlord_bridge.egg-info` is only as
+fresh as the last `pip install -e .`. It appears in the
+startup message, every `/status` reply, the tray tooltip and menu, and the
+console title bar — so a screenshot of any of them identifies the build.
+
+Telegram commands:
+
+- `/help` lists the available commands.
+- `/status` shows the active brain, resolved model, reasoning effort, session
+  state, this conversation's token tally, and the usage-limit windows — without
+  consuming a model turn. Each `/status` takes a **live** reading first and only
+  falls back to the last one if the provider does not answer within
+  `OVERLORD_STATUS_REFRESH_TIMEOUT` (8s), and the reply always prints how old
+  the reading is. A background loop keeps the tray and console current every
+  `OVERLORD_STATUS_REFRESH_SECS` (60s).
+- `/status all` shows every brain side by side, active one first. Only the
+  active brain can be read live — asking a standby Codex for its rate limits
+  would mean spawning its app-server — so the others are rendered from their
+  last cached usage and configured settings, and labelled `STANDBY`.
+- `/tokens [n]` lists the last *n* prompts (default 10) with input, output and
+  total tokens each, plus the session totals. The ledger is kept in
+  `run/token_ledger.json`, so it survives a restart; `/new` clears it.
+- `/quote <text>` prices a prompt *before* you send it. Claude counts it exactly
+  via Anthropic's `count_tokens` endpoint (free, and it never touches the pinned
+  session); if that is unavailable — offline, no credentials, Codex active — it
+  falls back to a local estimate and says so. Anything queued to ride along with
+  your next turn, such as a pending brain-switch handoff, is quoted too.
+- `/model [name]` shows or changes the active brain's model, and `/effort
+  [level]` does the same for reasoning effort (Claude: low/medium/high/xhigh/max;
+  Codex: minimal/low/medium/high). Both take effect on your next message and are
+  persisted to `.env` under that brain's own key, so changing Claude's model
+  never disturbs Codex's. Claude applies them without reconnecting; Codex
+  re-opens the *same* thread so the conversation survives the change.
+- `/stop` interrupts the active AI turn and all running project workers, cancels their pending approvals, and stops their running commands.
+- `/steer <message>` interrupts the active turn and starts the replacement
+  guidance after the engine has cleaned up.
+- `/brain` shows the current brain; `/brain claude` and `/brain codex` switch
+  immediately and persist the selection for the next restart. Recent Telegram
+  conversation is handed to the newly selected brain with the next real user
+  message, bounded by `OVERLORD_HANDOFF_CONTEXT_CHARS` (default 12,000).
+- `/new` starts a clean conversation and resets the token tally.
+- `/context` shows retained messages, checkpoint status, and recovery warnings.
+  Bounded cross-brain history is saved atomically under `run/conversation.json`
+  and restored on restart. A damaged primary can recover the previous snapshot.
+  Checkpoints are bound to the configured workspace; `/new` clears both copies.
+  Provider context pressure is labelled unknown when it cannot be measured.
+- `/compact` saves a recovery checkpoint and runs native compaction while idle.
+  Claude discovers its available command and requires a `compact_boundary`;
+  Codex waits for its `contextCompaction` item and compaction turn to finish.
+  A timeout reports unknown completion. Codex blocks new work until its pending
+  compaction settles. Usage is recorded separately when reported by the provider.
+  The Claude shared-terminal path still needs a separate native control transport;
+  this command currently refuses that path without replacing its session.
+
+Every reply is followed by a one-line token footer (`🧮 in … · out … · total …`)
+with the running session total. Set `OVERLORD_TOKEN_FOOTER=false` to suppress the
+line — `/status` and `/tokens` keep accounting either way. Cache *reads* are
+reported separately from fresh input, so a long resumed session does not look
+like it re-sends its whole history at full price every turn. A turn Claude hands
+to a live terminal session reports no usage of its own and is skipped rather than
+booked as a zero.
+
+Turns that end badly are still accounted for. `/stop` and `/steer` cancel the
+turn mid-flight, so the footer reports whatever the engine had streamed by then
+and marks it `stopped mid-turn — partial count`; a failed turn, including
+hitting a usage cap, is marked `turn failed`. Both count toward the session
+total, and `/tokens` says how many of the listed prompts were cut short. For
+Claude the partial figure is a running sum of the turn's assistant messages,
+replaced by the authoritative total whenever the turn reaches its end.
+
+When Claude or Codex needs a short clarification or offers several discrete
+paths, Overlord asks it to use its native interactive-input tool. Telegram then
+shows one button per option, including the model's descriptions, plus
+**Type another answer**. Multi-question requests are shown sequentially, and a
+typed reply supplies a custom answer after selecting **Type another answer**,
+or when replying directly to the question message. Unrelated messages remain
+ordinary conversation. `/questions` lists the pending ID; `/reply <id> <answer>`
+answers it and `/cancelquestion <id>` cancels it. Secret-input requests are never
+forwarded to Telegram.
 
 As a managed service:
 ```bash
@@ -76,6 +211,113 @@ systemctl --user enable --now overlord-bridge
 systemctl --user status overlord-bridge
 journalctl --user -u overlord-bridge -f      # logs
 ```
+
+### Windows (native PowerShell)
+
+The Telegram bridge and the private Codex app-server transport run natively on
+Windows. The shared Unix-socket/tmux terminal mode and Claude background-job PTY
+attachment remain Linux-only; leave `OVERLORD_CODEX_APP_SERVER_PROXY=false`.
+
+From PowerShell:
+
+```powershell
+.\run-windows.ps1 -Install
+notepad .env
+.\run-windows.ps1
+```
+
+The first command creates `.venv`, installs the pinned dependencies, and creates
+`.env` from `.env.example` when needed. Telegram is optional: without credentials,
+Overlord opens the local console, including chat, approval controls and questions.
+Set `OVERLORD_TELEGRAM_ENABLED=0` to run locally even with saved credentials.
+To connect Telegram, use Settings > Integrations, enable it and supply a bot token
+and numeric owner chat ID, then restart. Existing configured installs keep Telegram enabled.
+In `.env`, choose your brain, for example:
+
+```ini
+OVERLORD_BRAIN=codex
+OVERLORD_CODEX_APP_SERVER_PROXY=false
+```
+
+The launcher uses the directory from which you invoke it as the Codex workspace
+unless `OVERLORD_CWD` or `-WorkingDirectory` specifies another directory. It
+also discovers the native `codex.exe` bundled with Codex Desktop when ordinary
+PowerShell does not have `codex` on `PATH`. The resolved absolute path is shared
+with runtime brain switching and Codex workers even when Claude starts first.
+To validate without starting:
+
+```powershell
+..\overlord-bridge\run-windows.ps1 -Check
+```
+
+For a writable project workspace, set
+`OVERLORD_CODEX_SANDBOX=workspace-write` in `.env`. Use `-Help` or `/?` for the
+launcher options.
+
+While running on Windows, Overlord places an icon in the notification area.
+Right-click it and choose the dynamic **Show Console** / **Hide Console** entry
+to toggle a dedicated Tk rich-text console, or **Stop Overlord** for a graceful
+shutdown. The console has a Status button row — **Refresh**, **Refresh All**,
+**Send to Telegram**, **Send All to Telegram** — that reaches the running bridge
+by writing `run/console-command.json`, which the bridge watches. It is one-way
+and file-based on purpose: no socket to secure, and every action is read-only
+with respect to the conversation, so a stale or unexpected file can never do
+anything destructive. Launched without a bridge, the buttons are disabled rather
+than silently doing nothing.
+
+The console has Claude and Codex status cards, colored log levels,
+live updates, Copy All, Clear, and Autoscroll controls over a rotating 2 MB log.
+Choose **Settings…** in the console or tray to configure API keys, individual
+project folders, folders containing projects, bridge auto-approval, Claude
+workspace edit approval, and free-worker approval (`all`, `commands`, `none`).
+Save applies the project list and bridge approval settings to the running
+bridge. Individual projects appear by folder name in `/work`; parent folders
+contribute their children. Explicit projects take precedence over discovered
+projects with the same name. The workspace and standard project roots remain
+available independently of this list. Native engine sandbox and permission
+rules still apply, and off-limits folders cannot be registered.
+
+Model shell activity is highlighted in green in the console: Codex command
+start/completion events, Claude SDK Bash hooks, shared Claude Telegram-turn
+transcript events, and free/local/NVIDIA worker
+shell execution. Entries show the command, working folder, and completion
+status (including exit code for Codex and worker executions). Loaded API keys
+and tokens are redacted, multiline commands stay in one entry, and the existing
+bounded rotating log retains the activity.
+During AI turns, Telegram continuously shows the typing indicator; transient
+Telegram send failures are retried automatically so replies, model questions,
+and permission prompts are not dropped after a single network hiccup.
+
+Overlord also holds an operating-system singleton lock. Starting a second copy
+on the same machine user session exits immediately with a clear error instead
+of creating competing Telegram pollers. The OS releases the lock automatically
+if Overlord crashes or is forcibly terminated.
+
+To install a general per-user Start Menu launcher, run:
+
+```powershell
+.\Install-WindowsLauncher.ps1
+```
+
+By default it launches Overlord at the parent folder containing this repository
+(for example `C:\Users\you\source\repos`), installs the Overlord icon, creates a
+canonical `AGENTS.md` there when one does not already exist, and configures both
+brains to receive it explicitly. It also enables automatic approval for Claude
+Edit/Write tools only when every target remains inside that projects root and
+outside the hard off-limits list. Use `-ProjectsRoot PATH` to choose a different
+root or `-Uninstall` to remove only the Start Menu shortcut.
+
+The installer also adds the Claude Agent SDK's bundled `claude.exe` directory
+to the current user's `PATH` (without duplicating an existing entry). Open a new
+PowerShell window afterward to run periodic authentication commands such as
+`claude auth login`. To configure only this PATH entry, without requiring a
+configured bridge `.env`, run
+`./Install-WindowsLauncher.ps1 -ClaudePathOnly`.
+
+Install and authenticate Codex first if `codex --version` or `codex login` has
+not already been run. Keep the PowerShell window open while testing. For an
+always-on native Windows install, run this same script through Task Scheduler;
+the included `.service` files are for Linux systemd only.
 
 To keep it running while you're logged out (true "away from terminal"):
 ```bash
@@ -219,7 +461,7 @@ guardrails come from three places:
   `read-only`) and `OVERLORD_CODEX_APPROVAL_POLICY` (default `on-request`),
   passed to `thread/start` / `thread/resume`. The Overlord is rooted at
   `/home/user`, so read-only is the conservative default; write actions, such as
-  dropping worker dispatch files, become Allow/Deny prompts on your phone.
+  dropping worker dispatch files, become permission prompts on your phone.
 - **`PermissionGate`** (shared with the Claude path) auto-denies off-limits
   paths/commands and routes everything else to the phone, timing out into a deny.
 
@@ -232,7 +474,7 @@ guardrails come from three places:
 `codex app-server` speaks JSON-RPC 2.0 over stdio for the private bridge mode,
 or over WebSocket when the shared Unix-socket mode is enabled. When the agent
 needs approval it sends a **server-initiated request** that pauses the turn
-until the bridge replies. The bridge maps that onto the same Telegram Allow/Deny
+until the bridge replies. The bridge maps that onto the same Telegram permission
 mechanism the Claude path uses:
 
 | Codex server request | Telegram tap | Reply sent to Codex |
@@ -377,5 +619,90 @@ tmux, which does own the pty of an interactive session:
 - Idle until you send a task. Say *"let's work on Plexorcist"* and the Overlord
   spawns an agent scoped to `~/Projects/plexorcist`, works, reports back, done.
 - One persistent conversation, so it remembers context across messages.
-- Anything outside the allowlist → you get **Allow / Deny** buttons. No answer
+- Anything outside the allowlist → you get **Allow once**, **Deny**, and
+  **This exact action (session)** buttons. The session grant binds the tool,
+  arguments, workspace, and resolved paths; changing them asks again. Grants
+  expire on `/new` or restart. `/permissions` lists grants and
+  `/permissions revoke <id|all>` revokes them. Hard off-limits checks run first.
+  Explicit `OVERLORD_AUTO_APPROVE` configuration remains a legacy global mode,
+  labelled in `/permissions`; revoke all also disables it until restart. No answer
   within `OVERLORD_PERMISSION_TIMEOUT` (default 5 min) = auto-deny.
+
+### Manual free OpenRouter workers
+
+Dispatch with `brain: "openrouter"` and an exact tool-capable `model` ID ending in `:free`. Enable `OVERLORD_WORKER_OPENROUTER_ENABLED=1` and configure `OVERLORD_WORKER_OPENROUTER_API_KEY` in the bridge environment. This explicitly permits sending worker task and project context to OpenRouter providers. The bridge validates current catalog input/output prices before reading hinted files, and sends a zero-price provider ceiling with fallback disabled on every turn. Missing consent, keys, pricing, or tool support fails closed. Resume is rejected. The existing worker file/command restrictions apply. This manual pilot is not automatically routed or live-qualified; no provider calls were made during offline testing.
+
+Provider contract: [OpenRouter provider routing](https://openrouter.ai/docs/guides/routing/provider-selection).
+
+### Automatic per-prompt model selection
+
+Configure a local OpenAI-compatible classifier (for example an existing Ollama server) with `OVERLORD_ROUTER_MODEL` and `OVERLORD_ROUTER_API_BASE`, then set `OVERLORD_ROUTER_ENABLED=1`. The endpoint must be loopback HTTP. `OVERLORD_ROUTER_PROFILES` is JSON keyed by `claude` and `codex`; each entry has `model`, a capability/cost `description`, and `qualified: true` only after that exact model has been validated with the provider. Unqualified entries cannot be selected. No classifier model is downloaded or started automatically.
+
+```json
+{"claude":[{"model":"sonnet","description":"Lower-cost routine implementation and explanation","qualified":false},{"model":"opus","description":"Difficult design and high-stakes judgment","qualified":false}]}
+```
+
+The classifier interprets each prompt with up to eight recent dialogue entries (6,000 characters), chooses from the active provider's qualified list, and returns a validated model ID and reason. It has no tools, does not enter the persistent native conversation, and has a 12-second deadline. Invalid selections, outages, oversized prompts, or refused native model changes retain the current model; the user prompt is sent once. Native session IDs and permission grants are retained. Codex also checks the visible native `model/list` catalog before classification, with a five-second deadline and ten-page limit. Catalog failure retains the current model. Catalog visibility is not proof of account entitlement, and operator qualification remains required. Claude catalog discovery, gas-aware cross-provider routing, and a live routing evaluation set remain open.
+
+`/model` shows routing state and the last decision. `/model <name>` sets a manual override for this bridge process; `/model auto` restores automatic selection after configuration. Routing decisions do not overwrite the saved manual model. A live shared Claude terminal retains its own model because its transport does not expose per-turn model selection. No paid classifier calls or live qualification were performed for this increment.
+
+`/context` can include the last native Claude context token/window snapshot when `OVERLORD_CLAUDE_CONTEXT_SNAPSHOTS=1` is explicitly configured and supported by the SDK/CLI. Collection is disabled by default: [upstream issue #1159](https://github.com/anthropics/claude-agent-sdk-python/issues/1159) reports invisible billable calls on Bedrock. Provider qualification and separate cost reconciliation are required before enabling it. Its timestamp identifies when it was observed; it is not live pressure. Unsupported or malformed readings remain unknown.
+
+Multi-question requests show progress and require review before submitting the complete set. Use the review buttons to edit a selected answer or cancel all answers. Single-question requests retain direct submission. Cancellation or timeout during a set returns no partial answers. Invalid, duplicate, or oversized sets are rejected instead of silently dropping questions; requests support at most four questions. Pending native requests are not restored after a bridge restart.
+
+Permission decisions are recorded locally in `run/permissions.jsonl`, with one retained `.previous` file and a 256 KiB cap per file. Records contain UTC time, owner ID, decision source and a SHA-256 action identity; they omit command arguments, paths and conversation text. `/permissions` reports audit health. A failed audit write denies approvals (including configured auto-approval and reused grants); revocation and denial still take effect if storage is unavailable. The audit remains local and is not a complete audit of shared-terminal or worker side effects.
+
+## Free-model chat brain
+
+`/brain free` (or `OVERLORD_BRAIN=free`) switches Telegram to plain chat over free
+tiers. It is text-only: no tools, files, commands or workers, so it needs no
+permission prompts. Configure `OVERLORD_FREE_MODELS` (`provider:model`, comma
+separated; providers `nvidia` and `openrouter`) and use `/model` to list or switch.
+
+Usage limits are enforced before each request: a per-provider requests-per-minute
+window and optional daily cap (`OVERLORD_FREE_<PROVIDER>_RPM` / `_DAILY`, persisted
+in `run/free_usage.json` so restarts cannot reset them), plus cooldowns taken from
+`Retry-After` and rate-limit headers after a 429. A model that is cooling down or
+out of budget is skipped for the next configured one, the reply says which model
+answered, and when every model is spent you are told when the first returns.
+`/status` lists keys, every model's state and each provider's budget. OpenRouter
+leads the default list (`openrouter:free` discovers the best zero-priced chat models
+from the live catalog at start-up) and is on once a key is set
+(`OVERLORD_FREE_OPENROUTER_ENABLED=0` opts out); it only accepts `:free` IDs and
+admits a model only while the live catalog prices it at zero.
+
+**API keys window:** tray icon → *API keys…* (or `run-windows.ps1 -Setup`) opens a
+window to paste and test the NVIDIA and OpenRouter keys. It saves them to `.env` and
+a running Overlord reloads them without a restart.
+
+**Start-up splash (Windows):** a small window shows the start-up stage and a live log
+tail until Overlord is online, and stays up with the error if start-up fails.
+`OVERLORD_SPLASH=0` disables it. Chat history is kept in
+`.session.free`; `/new` clears it. Defaults are conservative published free-tier
+numbers, not live-verified; no provider calls were made in offline tests.
+
+### Free models working on projects (`/work`)
+
+The free chat brain has no tools, so project work runs as a *worker* fed by the same
+free-model pool (shared rate limits, cooldowns, discovery and fallback), from any
+active brain:
+
+- `/work` lists projects (folders under your workspace, `OVERLORD_PROJECTS_ROOT`,
+  `~/Projects`, `~/Documents`); `/work <project> <task>` starts a worker in that folder;
+  `/work status` and `/work stop [project]` manage it. You get a Telegram message when it
+  finishes, with the models that did the work.
+- The worker can list/read/write files and run commands **inside that one folder**,
+  under the same denial rules as the other agent workers (no `.env`, SSH/cloud
+  credentials, paths outside the folder, `sudo`, …).
+- Free models are unpredictable, so **writes and commands ask you first** on Telegram
+  (Allow once / Deny / allow this exact action for the session). `OVERLORD_FREE_WORK_APPROVAL`
+  = `all` (default) · `commands` · `none`. Reads and listings never ask.
+- When every free model is rate limited the worker waits up to
+  `OVERLORD_FREE_WORK_PATIENCE` seconds (default 120) for one to return, then stops with
+  the reason. `OVERLORD_FREE_WORK_STEPS` (default 30) caps tool steps.
+- Workers can also be dispatched directly with `"brain": "free"`. The workspace folder
+  is now an allowed worker root, so workers work where projects live (for example
+  `C:\Users\you\source\repos`), not only in `~/Projects`.
+
+Nothing here was exercised against live providers; tool-calling quality varies a lot
+between free models, so review what a free worker changed (it should commit locally).

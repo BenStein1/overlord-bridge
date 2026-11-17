@@ -1,6 +1,13 @@
 .venv/
 __pycache__/
 *.pyc
+
+# Python package build artifacts (produced by `python -m build` / CI)
+build/
+dist/
+*.egg-info/
+out/checks/
+out/protocol-catalog/
 .env
 .session
 .session.*
